@@ -1,0 +1,68 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "codenest-pilot",
+  "account_id": "ac9de0d62f86d7e346694d28ac27bd5a",
+  "main": "edge/worker.mjs",
+  "compatibility_date": "2026-02-01",
+  "workers_dev": true,
+  "assets": {
+    "directory": "client/dist",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": [
+      "/api/*"
+    ]
+  },
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "ROOMS",
+        "class_name": "Room"
+      },
+      {
+        "name": "GATE",
+        "class_name": "Gate"
+      },
+      {
+        "name": "PASSWORDS",
+        "class_name": "PasswordBox"
+      },
+      {
+        "name": "PRIVATE_ROOMS",
+        "class_name": "PrivateRoom"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": [
+        "Room",
+        "Gate"
+      ]
+    },
+    {
+      "tag": "v2-private",
+      "new_sqlite_classes": [
+        "PasswordBox",
+        "PrivateRoom"
+      ]
+    }
+  ],
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "codenest-private",
+      "database_id": "c1242f84-089a-4332-954b-a569e10a1662",
+      "migrations_dir": "edge/private-migrations"
+    }
+  ],
+  "vars": {
+    "PILOT_ROOM_DAILY_LIMIT": "50",
+    "PILOT_SESSION_DAILY_LIMIT": "300",
+    "RELEASE": "private-learning-2"
+  },
+  "observability": {
+    "enabled": false
+  }
+}

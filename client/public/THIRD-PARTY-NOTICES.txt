@@ -1,0 +1,16 @@
+CodeNest third-party notices
+
+Python is powered by unmodified Pyodide 0.26.4 runtime files (Mozilla Public License 2.0).
+Source: https://github.com/pyodide/pyodide/tree/0.26.4
+License: /licenses/Pyodide-MPL-2.0.txt
+Its Python 3.12.1 runtime includes the Python Software Foundation license and
+third-party notices: /licenses/Python-3.12.1.txt
+The stdlib archive uses a .data URL suffix; its bytes are unchanged.
+
+The optional local tutor uses WebLLM and MLC's SmolLM2 360M quantized model.
+It downloads only after the learner explicitly enables it.
+Model source and license: https://huggingface.co/HuggingFaceTB/SmolLM2-360M-Instruct
+Quantized model: https://huggingface.co/mlc-ai/SmolLM2-360M-Instruct-q4f16_1-MLC
+WebLLM source: https://github.com/mlc-ai/web-llm
+
+JavaScript dependencies retain their bundled copyright/license notices.

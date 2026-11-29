@@ -1,0 +1,36 @@
+{
+  "name": "codenest",
+  "private": true,
+  "version": "1.0.0",
+  "description": "CodeNest - AI-Powered Collaborative Python Learning Environment",
+  "workspaces": [
+    "client"
+  ],
+  "scripts": {
+    "dev": "npm run build && npm run db:local && wrangler dev --local",
+    "build": "node scripts/prepare-python.mjs && npm run build -w client",
+    "start": "wrangler dev --local",
+    "db:local": "wrangler d1 migrations apply DB --local",
+    "check": "node scripts/check-source.mjs",
+    "test:e2e": "playwright test",
+    "deploy": "node scripts/deploy-guard.mjs && wrangler deploy",
+    "test:unit": "node --test tests/security.test.mjs tests/model-download.test.mjs && node --experimental-vm-modules --test tests/ai-lifecycle.mjs"
+  },
+  "devDependencies": {
+    "@babel/parser": "7.28.4",
+    "@playwright/test": "^1.58.2",
+    "pyodide": "0.26.4",
+    "wrangler": "4.131.0"
+  },
+  "overrides": {
+    "monaco-editor": "0.52.2"
+  },
+  "dependencies": {
+    "@noble/hashes": "^2.0.1",
+    "jose": "^6.1.0",
+    "yjs": "13.6.27"
+  },
+  "engines": {
+    "node": ">=22.12.0"
+  }
+}

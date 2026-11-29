@@ -1,0 +1,17 @@
+node_modules/
+dist/
+.env
+.env.*
+*.local
+*.log
+.DS_Store
+npm-debug.log*
+.wrangler/
+test-results/
+playwright-report/
+client/public/python/
+deployment-evidence.local.json
+.dev.vars
+.dev.vars.*
+!.dev.vars.example
+*.secret.json

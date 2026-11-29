@@ -1,0 +1,18 @@
+# Local Worker secrets for `wrangler dev`. Copy to .dev.vars (git-ignored).
+# Easiest path: skip the copy and run `node scripts/setup-local-secrets.mjs`,
+# which generates the two required keys for you without printing them.
+# Lines are commented out so a plain copy never installs a bogus key.
+
+# REQUIRED. 256-bit key (base64url) that encrypts account email, profile,
+# password verifiers and MFA data in D1. Generate with:
+#   node -e "console.log(require('crypto').randomBytes(32).toString('base64url'))"
+# DATA_ENCRYPTION_KEY=<32 random bytes, base64url>
+
+# REQUIRED. Separate 256-bit key (base64url) for the keyed HMAC indexes used for
+# email/Google-id uniqueness and IP/email rate limits. Never reuse the key above.
+# IDENTITY_INDEX_KEY=<32 random bytes, base64url>
+
+# OPTIONAL. Enables "Continue with Google". Email/password works without them.
+# Callback: http://localhost:8787/api/v2/auth/google/callback
+# GOOGLE_CLIENT_ID=<oauth web client id>
+# GOOGLE_CLIENT_SECRET=<oauth web client secret>
