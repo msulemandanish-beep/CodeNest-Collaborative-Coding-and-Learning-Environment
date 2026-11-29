@@ -1,518 +1,740 @@
 # CodeNest
 
-**Learn Python together: a private shared editor, an isolated Python runner, reviewed missions, and an optional AI tutor that runs entirely in your browser.**
+**A collaborative Python learning workspace with an optional, fully local AI tutor.**
 
-CodeNest is a web application for learning Python alone or with up to two other people. Learners sign in, create a private room, and edit one shared Python file in real time. Python runs inside a sandbox in the browser (Pyodide), so nothing a learner writes executes on a server. The curriculum is ten reviewed beginner missions with fixed hints and checks. An optional tutor uses a small language model that is downloaded to the learner's own browser and runs on their GPU through WebGPU; no AI API, key or subscription is involved.
-
-The production target is Cloudflare's Free plan: a single Worker serves the React app and the API, D1 stores accounts and progress, and Durable Objects hold live rooms.
-
-> **Status:** deployed as a pilot at <https://codenest-pilot.mwaqarsaghir.workers.dev>. See [Limitations](#11-system-requirements-and-limitations) before relying on it: AI feedback is practice advice, room content is not end-to-end encrypted, and the repository has **no license file** yet.
+CodeNest lets up to three people learn Python together in a private room. They edit one shared
+Python file in real time, run it safely in the browser, work through ten reviewed beginner missions,
+and, on capable devices, use a small AI model that runs entirely on the learner's own machine to
+generate timed team challenges and give practice feedback.
 
 ## Table of contents
 
-1. [Introduction](#1-introduction)
-2. [Key features](#2-key-features)
-3. [Technology stack](#3-technology-stack)
-4. [Architecture](#4-architecture)
-5. [Repository structure](#5-repository-structure)
-6. [Application workflow](#6-application-workflow)
-7. [Module reference](#7-module-reference)
-8. [Installation and setup](#8-installation-and-setup)
-9. [Environment variables](#9-environment-variables)
-10. [Running, building and testing](#10-running-building-and-testing)
-11. [System requirements and limitations](#11-system-requirements-and-limitations)
-12. [Future improvements](#12-future-improvements)
-13. [Contributing](#13-contributing)
-14. [License](#14-license)
-15. [Project history](#15-project-history)
+1. [Project overview](#project-overview)
+2. [Features](#features)
+3. [Screenshots](#screenshots)
+4. [Technology stack](#technology-stack)
+5. [System architecture](#system-architecture)
+6. [Complete project flow](#complete-project-flow)
+7. [Directory and file hierarchy](#directory-and-file-hierarchy)
+8. [Application architecture in detail](#application-architecture-in-detail)
+9. [Prerequisites](#prerequisites)
+10. [Installation and local setup](#installation-and-local-setup)
+11. [Environment variables](#environment-variables)
+12. [Running the project](#running-the-project)
+13. [Testing and quality assurance](#testing-and-quality-assurance)
+14. [Deployment](#deployment)
+15. [Security and privacy](#security-and-privacy)
+16. [Limitations and scope](#limitations-and-scope)
+17. [Troubleshooting](#troubleshooting)
+18. [Contributing](#contributing)
+19. [License](#license)
+20. [Acknowledgments and references](#acknowledgments-and-references)
 
----
+## Project overview
 
-## 1. Introduction
+### The problem
 
-**Audience.** Beginners learning Python, and small study groups (two or three people) who want to work on the same code at the same time.
+Beginners learn programming fastest with feedback, but most online editors are solitary, and most AI
+tutors require sending code to a third-party service and paying for access. CodeNest explores a
+different design: small peer groups working in one shared file, with all code execution and all AI
+inference happening in the learner's browser rather than on a remote service.
 
-**Problem.** Setting up Python is a barrier for new learners, hosted notebooks and IDEs tend to be built for individuals, and AI coding assistants usually send a learner's code to a third-party API and hand over finished answers.
+### Who it is for
 
-**How CodeNest differs from a traditional coding environment**
+Students learning introductory Python, and small study groups (two to three people) or a student
+with one or two friends. CodeNest was developed as a final-year software engineering project.
 
-| Concern | Typical approach | CodeNest |
-| --- | --- | --- |
-| Running code | Local install or a remote server executes it | Pyodide (CPython compiled to WebAssembly) in a sandboxed, network-less iframe + Worker in the learner's browser |
-| Collaboration | Single user, or share a file | Up to 3 members edit one file live, with presence and line-level cursor notices |
-| AI help | Cloud API | Optional in-browser model; no code is sent to a model API; hints rather than solutions |
-| Grading | Opaque | Measured Python check results are authoritative; AI comments are labelled as fallible style suggestions |
-| Curriculum | Open-ended | Ten reviewed missions, each with notes, three hints, a prediction question and a private individual check |
+### How collaborative learning works
 
----
+- A **host** creates a private room and shares an invitation link. Anyone with the link who signs in
+  can join, up to three members.
+- Everyone edits the same `main.py` live. Presence and cursor positions are shared.
+- In **Practice Mode** the group explores freely and can open any of ten reviewed beginner missions
+  with predictions, notes and hints that need no AI.
+- In **Learning Mode** the host starts a timed team challenge. The task is generated and validated
+  on the host's device, everyone works on the same file, and when the host submits (or the timer
+  expires) the exact saved code is frozen, run against checks, and given practice feedback out of 10.
+- Each learner also has **individual checks** and a private progress record.
 
-## 2. Key features
+### What makes it technically interesting
 
-Status legend: **Implemented** = verified in the source. **Partial** = works with caveats stated. Nothing in this table is merely planned; planned work is in [Future improvements](#12-future-improvements).
+- Real-time collaboration built on Yjs, synchronised through a Cloudflare Durable Object with
+  revision checks, host-only controls and server-enforced deadlines.
+- Python runs client-side via Pyodide inside an opaque-origin sandboxed iframe and worker with no
+  network or application-storage access and hard time and output limits.
+- A local language model (via WebLLM and WebGPU) with consent, resumable, hash-verified downloads,
+  cache reuse and cancellation, plus automatic validation of AI-generated tasks by actually running
+  their reference solutions.
+- Sensitive account data is encrypted at the application layer before it is stored in D1.
+- A free-tier-friendly design: Argon2id verification is moved into a Durable Object to stay inside
+  Worker CPU limits, and application-level quotas protect platform allowances.
 
-| Feature | Status | Details (source of truth) |
-| --- | --- | --- |
-| Email/password accounts | Implemented | Argon2id verification in a dedicated Durable Object; verifier, email and profile are AES-GCM encrypted before storage (`edge/accounts.mjs`) |
-| Google sign-in | Implemented | OAuth 2.0 code flow with PKCE, state and nonce; accepts Gmail or Google Workspace accounts only. Needs `GOOGLE_CLIENT_ID/SECRET`; disabled otherwise |
-| Two-step verification | Implemented | TOTP (authenticator app) with 8 single-use recovery codes; password change, MFA changes and "sign out all devices" revoke sessions |
-| Rooms | Implemented | Create from a name (max 50 chars); each room stores one shared file, `main.py` (max 12,000 characters) |
-| Invitations | Implemented | Host creates a secret, revocable link (`/room/<id>#invite=...`); creating a new one replaces the old one |
-| Roles and permissions | Implemented | Two roles: **host** (room creator) and **member**. Only the host can invite, remove members and manage challenges. Maximum 3 active members |
-| Real-time collaborative editing | Implemented | Yjs documents merged in the browser, synced over a WebSocket to a Durable Object that persists revisioned snapshots; conflicts and reconnects are handled; drafts also kept in IndexedDB |
-| Presence and cursors | Implemented / Partial | Online status per member; cursor activity is shown as a line number notice ("X is editing main.py · line N"), not as a drawn remote cursor |
-| Python environment | Implemented | Pyodide 0.26.4 packaged with the app; limits: 5 s run, 30,000 characters, 32 KB / 200 messages of output; no network, no stdin, no package installs |
-| Practice Mode | Implemented | Free editing; pick any of 10 missions; "Test the fix", prediction question, reviewed hints, private individual check |
-| Learning Mode (evaluation) | Implemented | Host generates a timed challenge (5-60 min) with local AI, starts a shared timer, submits (or the deadline freezes it), then evaluates the frozen file |
-| AI task generation | Implemented / Partial | Local model produces a task + reference solution + tests; the reference is run in the sandbox and the task is rejected unless every check passes; falls back to a built-in verified task. See [limitations](#11-system-requirements-and-limitations) |
-| AI code evaluation | Implemented | Score out of 10 = correctness (0-6, from measured checks) + readability (0-2) + robustness (0-2, withheld unless all checks pass); at most 8 line comments |
-| AI tutor chat | Implemented | Local model gives one short hint and a question about the shared code. **It is not RAG**: there is no vector store; the prompt contains the file text plus the reviewed lesson notes |
-| Progress tracking | Implemented | Per account and mission: shared-fix passed, individual check passed, attempts, draft; stored in D1 with optimistic versioning and an IndexedDB cache |
-| Account management | Implemented | Display name, password, MFA, sign out all devices |
-| Light/dark theme, resizable panels, focus mode, plain-text editor fallback | Implemented | `client/src/pages/RoomPage.jsx`, `client/src/services/theme-state.js` |
-| Rate limiting and quotas | Implemented | Counters in the `Gate` Durable Object (per IP, per email, per day, global caps) |
+### The role of local AI
 
-**Not present in the current app** (they existed only in an earlier generation of the project, see [Project history](#15-project-history)): Gemini/cloud AI, a RAG chatbot, in-room text chat, voice/video, an Express/MongoDB backend, and a results dashboard.
+The AI is **optional**. Without it, collaborative editing, Python execution, the ten reviewed
+missions, hints and individual checks all work. With it, the host can generate Learning Mode tasks,
+and learners can ask the tutor questions. The model is downloaded once after explicit consent,
+cached in the browser, and run on the device's GPU. No code is sent to an AI API and there is no
+paid fallback. Output is practice feedback from a small model and can be wrong.
 
----
+### Why browser-based Python
 
-## 3. Technology stack
+Executing learner code on a server would require sandboxing arbitrary code and paying for compute.
+Pyodide (CPython compiled to WebAssembly) lets each learner run code locally. A bad program can
+only harm its own sandbox, which is terminated after five seconds or when it produces too much
+output.
 
-| Layer | Technology | Where |
-| --- | --- | --- |
-| Frontend | React 18, React Router 7, Vite 8, Tailwind CSS 3 (used for the base reset only; styling is the hand-written `styles/theme.css`), lucide-react icons | `client/` |
-| Code editor | Monaco Editor (`@monaco-editor/react`, `y-monaco` binding) with a plain `<textarea>` alternative | `client/src/editor/` |
-| Real-time sync | Yjs (CRDT) in the browser; native WebSockets to a Cloudflare Durable Object with hibernation | `client/src/services/rooms.js`, `edge/room.mjs` |
-| Backend runtime | Cloudflare Workers (single `fetch` handler), Workers Static Assets for the SPA | `edge/worker.mjs`, `wrangler.jsonc` |
-| Database | Cloudflare D1 (SQLite) for accounts, sessions, memberships, progress | `edge/private-migrations/` |
-| Room state | SQLite-backed Durable Objects (`PrivateRoom`) | `edge/room.mjs` |
-| Authentication | Cookie sessions (random 256-bit token, SHA-256 hashed at rest, 7-day expiry), Argon2id (`@noble/hashes`), Google OIDC (`jose`), TOTP MFA | `edge/accounts.mjs` |
-| Cryptography | WebCrypto: AES-256-GCM field encryption, HMAC-SHA-256 keyed indexes | `shared/crypto.mjs` |
-| Code execution | Pyodide 0.26.4 in a sandboxed iframe + blob Worker with a CSP of `connect-src 'none'` | `client/src/python/` |
-| AI / LLM | `@mlc-ai/web-llm` running Qwen2.5-Coder-0.5B-Instruct (4-bit) via WebGPU; SmolLM2-360M as a compatibility fallback | `client/src/ai/` |
-| Model delivery | Pinned, hash-verified, resumable 8 MiB range downloads from Hugging Face + MLC's GitHub, stored in the browser Cache API | `client/src/ai/model-download.js` |
-| Tooling | Wrangler 4, Playwright, `@babel/parser` (static checks) | root `package.json`, `scripts/`, `tests/` |
+## Features
 
-Not used: any server-side AI, vector database, MongoDB, Socket.IO, or WebRTC.
+Only functionality present in the current source is listed.
 
----
+### Collaboration
 
-## 4. Architecture
+| Feature | Details |
+| --- | --- |
+| Shared workspace | One shared Python file, `main.py`, per room, edited by all members |
+| Real-time sync | Yjs document updates over a WebSocket to a per-room Durable Object |
+| Presence | Online/offline state for each member; collaborator cursor line notices |
+| Invitations | Host creates a revocable invitation link; a new link replaces unused earlier ones |
+| Host controls | Host creates invitations, removes members, generates and starts challenges, submits and evaluates |
+| Offline resilience | Local copy kept in IndexedDB; automatic reconnect with backoff; visible connection and save status |
+| Capacity | Three active members per room; 40 saved rooms per account |
 
-### 4.1 Overview
+### Python development
+
+| Feature | Details |
+| --- | --- |
+| Editor | Monaco Editor with Python highlighting and Yjs collaborative binding (`y-monaco`) |
+| Lightweight editor | A plain textarea editor (also collaborative) used by default at 700 px wide or less and selectable on any screen |
+| Themes | Dark, light and system themes applied to the whole application and to Monaco itself |
+| Editor settings | Font size, word wrap, minimap, export of `main.py` |
+| Workspace layout | Collapsible, resizable sidebar, inspector and console; editor maximise; keyboard shortcuts (see the in-app shortcuts dialog) |
+| Execution | Pyodide 0.26.4, packaged with the app (about 14 MB), run in an opaque-origin iframe and worker |
+| Limits | 5 s run time, 32 KB / 200 output messages, 30,000 characters of code, no remote package installation |
+| Console | Streamed stdout/stderr, errors, run status, clear and stop controls |
+
+### AI learning
+
+| Feature | Details |
+| --- | --- |
+| Local AI tutor | Optional, on-device Qwen2.5-Coder 0.5B (with compatible fallbacks); chat and one-click hints |
+| Reviewed missions | Ten beginner missions (strings through whole-function debugging) with predictions, notes, hints and a shared fix test; they work without AI |
+| Individual checks | A private per-learner check for each mission with saved progress |
+| Practice Mode | Free practice, always editable, including after a Learning Mode submission |
+| Learning Mode | Host picks topic, level (Beginner, Intermediate, Advanced) and time (5 to 60 minutes) |
+| Task generation | The local model drafts a task; CodeNest runs its reference solution and checks in the isolated runner and refuses tasks that fail, after at most two attempts |
+| Submission freezing | Submitting (or the deadline) stores an immutable snapshot used for evaluation; live editing continues separately |
+| Evaluation | Score out of 10: correctness (up to 6, from measured test results), readability (up to 2) and robustness (up to 2, awarded only if all provided checks pass). Model comments are labelled fallible |
+
+### Accounts and privacy
+
+| Feature | Details |
+| --- | --- |
+| Email and password | Argon2id verification; session cookie, seven-day lifetime |
+| Google sign-in | Available when OAuth credentials are configured (OpenID, email and profile scopes only) |
+| Two-step verification | Optional TOTP with single-use recovery codes |
+| Session control | Sign out, sign out of all devices, session revocation on credential change |
+| Data protection | Email, profile, password verifier, two-step secret and individual progress are encrypted before storage in D1 |
+| AI consent | No model request is made before the learner consents to the download |
+| Privacy page | In-app `/privacy` page describing stored data |
+
+## Screenshots
+
+Screenshots are stored in `docs/images/`. To add one, place the image there and reference it:
+
+```markdown
+![Workspace in dark theme](docs/images/workspace-dark.png)
+```
+
+## Technology stack
+
+| Technology | Responsibility in CodeNest |
+| --- | --- |
+| React 18 | Single-page application UI (`client/src/private`) |
+| React Router | Client routes, invitation and authentication redirects |
+| Vite | Development server and production build; bundles web workers as ES modules |
+| JavaScript (ES modules) | All application, Worker and tooling code; no TypeScript |
+| Lucide React | Interface icons |
+| Monaco Editor and `@monaco-editor/react` | Code editor, with custom light and dark themes |
+| Yjs | CRDT document model for the shared file |
+| `y-monaco` | Binds a Yjs text to a Monaco model; uses `y-protocols` for awareness |
+| WebSocket (native) | Live room channel between browser and Durable Object |
+| Cloudflare Workers | HTTP API, authentication, routing, static-asset serving |
+| Workers Static Assets | Serves the built SPA with `/api/*` handled by the Worker first |
+| Durable Objects (SQLite-backed) | `PrivateRoom` (room state and sockets), `PasswordBox` (Argon2id), `Gate` (quota counters) |
+| D1 (SQLite) | Accounts, sessions, memberships, OAuth requests, individual progress |
+| `@noble/hashes` | Argon2id password hashing in the Worker |
+| `jose` | Verification of Google ID tokens against Google's key set |
+| Web Crypto | AES-GCM encryption, SHA-256 digests, HMAC keyed indexes (`shared/crypto.mjs`) |
+| Pyodide 0.26.4 | CPython in WebAssembly for browser-side execution |
+| WebLLM (`@mlc-ai/web-llm`) and WebGPU | On-device model inference |
+| Qwen2.5-Coder 0.5B Instruct (q4f16_1) | The pinned local tutor model; compatible fallbacks are tried when needed |
+| Node.js and npm workspaces | Tooling; the root workspace manages the `client` package |
+| Wrangler | Local Worker emulation, D1 migrations, deployment |
+| Playwright | Browser end-to-end tests and runner validation |
+| Node's built-in test runner | Cryptography, model-download and AI-lifecycle tests |
+
+
+## System architecture
+
+CodeNest is a static single-page application plus one Cloudflare Worker. Code execution and AI run
+in the browser; the Worker holds accounts, memberships and the authoritative room state.
 
 ```mermaid
 flowchart LR
-  subgraph Browser
-    SPA[React SPA]
-    PY[Pyodide sandbox<br/>iframe + Worker]
-    AI[WebLLM Worker<br/>WebGPU model]
-    IDB[(IndexedDB<br/>drafts, progress cache)]
-    CACHE[(Cache API<br/>model files)]
+  subgraph Browser["Learner's browser"]
+    UI["React SPA<br/>client/src/private"]
+    ED["Monaco / plain editor<br/>+ Yjs document"]
+    PY["Python sandbox<br/>opaque iframe + worker<br/>Pyodide"]
+    AI["Local AI worker<br/>WebLLM + WebGPU"]
+    LS[("IndexedDB / Cache API / localStorage<br/>offline copy, model files, preferences")]
   end
-  subgraph Cloudflare
-    W[Worker<br/>edge/worker.mjs]
-    ASSETS[Static Assets<br/>client/dist]
-    D1[(D1<br/>accounts, sessions,<br/>memberships, progress)]
-    PR[PrivateRoom DO<br/>one per room]
-    PB[PasswordBox DO<br/>Argon2id]
-    GATE[Gate DO<br/>rate limits]
-  end
-  GOOGLE[Google OAuth]
-  HF[Hugging Face / GitHub<br/>model files]
 
-  SPA -- HTTPS /api/v2 --> W
-  SPA -- WebSocket --> W
-  W --> ASSETS
-  W --> D1
+  subgraph CF["Cloudflare"]
+    W["Worker<br/>edge/worker.mjs"]
+    A["Static Assets<br/>client/dist"]
+    PR["Durable Object<br/>PrivateRoom"]
+    PB["Durable Object<br/>PasswordBox (Argon2id)"]
+    G["Durable Object<br/>Gate (quotas)"]
+    D1[("D1 database<br/>accounts, sessions,<br/>memberships, progress")]
+  end
+
+  GO["Google OAuth<br/>(optional)"]
+  HF["Model host<br/>Hugging Face / GitHub raw<br/>(after consent)"]
+
+  UI -->|HTTPS /api/v2| W
+  UI <-->|WebSocket /api/v2/rooms/:id/socket| W
+  W --> A
   W --> PR
   W --> PB
-  W --> GATE
-  PR -. session check .-> D1
-  W <--> GOOGLE
-  SPA --> PY
-  SPA --> AI
-  SPA --> IDB
-  AI --> CACHE
-  CACHE -. one-time download after consent .-> HF
+  W --> G
+  W --> D1
+  W <-->|OIDC| GO
+  UI --> ED
+  ED --> PY
+  UI --> AI
+  AI -->|one-time download| HF
+  UI --- LS
 ```
 
-* **One deployable.** `wrangler.jsonc` points the Worker at `edge/worker.mjs` and serves `client/dist` as static assets. Requests to `/api/*` run the Worker first; everything else is the SPA (client-side routing falls back to `index.html`).
-* **Frontend ↔ backend.** JSON over `fetch` (`client/src/services/api.js`, 15 s timeout, same-origin cookies) for everything except live editing, which uses a WebSocket per room.
-* **CSRF/origin protection.** Every non-GET request and every WebSocket upgrade must carry an `Origin` equal to the request origin.
-* **AI never touches the server.** Task generation, tutoring and evaluation call the local model in the browser; the Worker only stores the resulting task/report JSON in the room.
+### What runs where
 
-### 4.2 Authentication flow
+| Runs in the browser | Runs on Cloudflare |
+| --- | --- |
+| React UI, routing, theme and layout | Static asset hosting |
+| Editors and the Yjs document | Account, session and Google OAuth handling |
+| Python execution (Pyodide sandbox) | Room membership, invitations and host authorization |
+| Local AI download, inference, task generation and review | Authoritative room state, deadlines and snapshots (Durable Object) |
+| Reference-solution validation of generated tasks | Argon2id password verification, rate limits and quotas |
+| Mission checks and local progress cache | Encrypted account data and progress in D1 |
 
-1. `POST /api/v2/auth/password/register` or `/login`: the Worker rate-limits (per IP, per email, per day), asks a per-account `PasswordBox` Durable Object to run Argon2id (19 MiB, 2 iterations; this keeps the memory-hard work off the Worker's 10 ms CPU budget), and compares in constant time.
-2. Google: `/auth/google/start` stores a hashed `state` plus encrypted `{nonce, PKCE verifier}` in D1 and redirects; `/auth/google/callback` exchanges the code, verifies the ID token (issuer, audience, nonce), requires a verified Gmail/Workspace address, and links by a keyed hash of the Google subject. Automatic linking to an existing email account is refused.
-3. If MFA is on, login also needs a TOTP code or recovery code (`/auth/mfa/login` for the Google path).
-4. A random 256-bit session token is set in an `HttpOnly; SameSite=Lax` cookie (`cn_account`, `Secure` on HTTPS); only its SHA-256 is stored in `account_sessions` together with the account's `auth_version`. Bumping `auth_version` (password/MFA change, sign out all) invalidates every session at once.
+### Authentication and rooms
 
-### 4.3 Rooms and real-time collaboration
+Requests to `/api/v2/*` are handled by `edge/private-api.mjs`. Non-GET requests and WebSocket
+upgrades must carry an `Origin` header matching the site. The Worker authenticates the session
+cookie, checks room membership in D1, and forwards room operations to the `PrivateRoom` Durable
+Object addressed by room ID.
+
+## Complete project flow
 
 ```mermaid
-sequenceDiagram
-  participant A as Host browser
-  participant W as Worker
-  participant R as PrivateRoom DO
-  participant B as Member browser
-  A->>W: POST /rooms {roomId, invite, title, files[Yjs update]}
-  W->>R: init (stores hash of invite, owner)
-  W->>W: D1: private_memberships(account, room)
-  B->>W: POST /rooms/{id}/join {invite}
-  W->>R: join (invite hash match, <3 active members)
-  B->>W: GET /rooms/{id}/socket (WebSocket)
-  W->>R: upgrade, attach session
-  R-->>B: sync {state, revision}
-  A->>R: update {base revision, Yjs full-state update}
-  R->>R: base == revision ? persist, revision+1 : conflict
-  R-->>A: saved {revision}
-  R-->>B: update {Yjs update, revision}
+flowchart TD
+  A["Open CodeNest"] --> B{"Signed in?"}
+  B -->|No| C["Sign in: email/password or Google<br/>optional two-step code"]
+  B -->|Yes| D
+  C --> D["Rooms dashboard"]
+  D --> E["Create room"]
+  D --> F["Join with invitation link"]
+  E --> G
+  F --> G["Local AI setup"]
+  G -->|Skip| H
+  G -->|Consent, download or reuse cache| I["Tutor ready"]
+  I --> H["Collaborative workspace (Practice Mode)"]
+  H --> J["Edit main.py together<br/>Yjs over WebSocket"]
+  J --> K["Run Python in isolated sandbox"]
+  H --> L["Reviewed missions, hints, individual checks"]
+  L --> M["Progress saved to account"]
+  H -->|Start Learning Mode| N{"Local tutor loaded?"}
+  N -->|No| G
+  N -->|Yes| O["Host picks topic, level and time"]
+  O --> P["Generate task on host device"]
+  P --> Q["Run reference solution + checks in sandbox"]
+  Q -->|Fails after 2 attempts| O
+  Q -->|Verified| R["Host starts shared timer"]
+  R --> S["Everyone edits and runs"]
+  S -->|Host submits or deadline passes| T["Freeze exact saved code"]
+  T --> U["Run checks, local AI feedback, score out of 10"]
+  U --> V["Report shown; host returns everyone to Practice Mode"]
+  V --> H
 ```
 
-* Each room is one `PrivateRoom` Durable Object addressed by its UUID. It stores the room's metadata, member list, the single file as a base64url Yjs state, and the current task, submission and report (max 1.8 M characters in total).
-* Clients merge edits with Yjs. The server does **not** merge operations; it accepts an update only if the client's `base` revision matches, otherwise it replies `conflict` with the current state, and the client re-merges and retries. Edits are debounced (~160 ms) and a local IndexedDB copy is kept while offline.
-* A socket is closed (code 4001/4003) when the session expires or is revoked, when the account is removed, or when its alarm detects expiry. Sessions are re-validated against D1 about every 30 s of activity. Limits: 80 messages / 10 s per socket, 3 sockets per account per room.
-* Invites are secrets in the URL **fragment** (`#invite=...`), so they are not sent in HTTP requests until the client posts them to `/join`; the server stores only their hash.
+1. **Open and sign in.** Unauthenticated visitors see the sign-in page. Invitation links
+   (`/room/<id>#<invitation>`) are preserved across sign-in so the learner lands in the right room.
+2. **Dashboard.** Create a room, join one with an invitation, or reopen a recent room.
+3. **Local AI setup.** Each room entry points to an optional setup page that explains device
+   requirements and storage, asks for consent, downloads with progress, resumes interrupted
+   downloads, or lets the learner continue without AI. The choice is remembered per browser.
+4. **Workspace.** Members edit `main.py`; the connection and save status are always visible.
+5. **Execute.** *Run* sends the code to the sandboxed runner; output streams to the console.
+6. **Practise.** Reviewed missions, hints, predictions and individual checks need no AI.
+7. **Learning Mode.** Requires a loaded local tutor on the host. The generated task's reference
+   solution must pass its own checks in the sandbox before anyone sees it.
+8. **Submission.** The host submits or the server-side deadline passes; the exact saved files are
+   frozen. Editing in Practice Mode remains possible without altering the frozen snapshot.
+9. **Evaluation and progress.** Results come from measured Python runs plus labelled model comments.
+   Individual progress is stored against the learner's account.
 
-### 4.4 Learning Mode, AI and code execution
+## Directory and file hierarchy
 
-```mermaid
-stateDiagram-v2
-  [*] --> Practice
-  Practice --> Draft: host generates + prepares task\n(reference solution already passed in sandbox)
-  Draft --> Running: host starts timer (all files saved)
-  Running --> Submitted: host submits or deadline passes\n(exact saved file frozen)
-  Submitted --> Reported: host evaluates locally\n(checks run + AI comments)
-  Reported --> Practice: host "Finish and return to practice"
-  Submitted --> Practice: host "Finish and return to practice"
+```text
+CodeNest/
+├── client/                                  # React/Vite single-page application (npm workspace)
+│   ├── public/                              # Static files copied verbatim into the build
+│   │   ├── licenses/                        # Pyodide and Python licence texts
+│   │   │   ├── Pyodide-MPL-2.0.txt          # Pyodide licence
+│   │   │   └── Python-3.12.1.txt            # Python licence
+│   │   ├── _headers                         # Security headers (CSP, HSTS, frame denial) for static assets
+│   │   └── THIRD-PARTY-NOTICES.txt          # Third-party software notices
+│   ├── src/                                 # Frontend source
+│   │   ├── editor/                          # Editor components
+│   │   │   ├── CodeEditor.jsx               # Monaco editor, themes and Yjs binding
+│   │   │   └── PlainEditor.jsx              # Textarea editor bound to the same Yjs document
+│   │   ├── private/                         # The application: routes, pages, dialogs, design system, client logic
+│   │   │   ├── AccountDialog.jsx            # Account, password, two-step and session settings
+│   │   │   ├── ai-worker.js                 # Web worker hosting the WebLLM engine
+│   │   │   ├── ai.js                        # Local AI lifecycle: setup, cache, inference, cancellation
+│   │   │   ├── api.js                       # Fetch wrapper for /api/v2 (CSRF-safe same-origin requests)
+│   │   │   ├── App.jsx                      # Route table, session loading, authentication redirects, invitation fragments
+│   │   │   ├── AuthPage.jsx                 # Sign-in, sign-up and two-step verification
+│   │   │   ├── components.jsx               # Shared UI: buttons, menus, theme menu, app bar, modal
+│   │   │   ├── layout.jsx                   # Resizable splitters, tabs and persisted layout state
+│   │   │   ├── learning.js                  # Task generation, validation, evaluation and scoring
+│   │   │   ├── LearningDialog.jsx           # Learning Mode task generation dialog and report view
+│   │   │   ├── MissionDialog.jsx            # Mission picker and individual check dialog
+│   │   │   ├── model-download.js            # Resumable, hash-verified model download into the Cache API
+│   │   │   ├── model-manifest.json          # Pinned model files, sizes and SHA-256 hashes (generated)
+│   │   │   ├── PrivacyPage.jsx              # Public privacy disclosure
+│   │   │   ├── progress.js                  # Individual progress API client
+│   │   │   ├── ProgressPage.jsx             # Mission list and individual progress
+│   │   │   ├── RoomPage.jsx                 # Coding workspace (practice and learning modes)
+│   │   │   ├── rooms.js                     # Room client: WebSocket, Yjs sync, reconnect, offline copy
+│   │   │   ├── RoomsPage.jsx                # Dashboard: create/join rooms, recent rooms
+│   │   │   ├── SetupPage.jsx                # Local AI consent, requirements, download and cache status
+│   │   │   ├── storage.js                   # IndexedDB helper for local copies
+│   │   │   ├── theme.css                    # Design tokens (dark and light), reset, components and workspace styles
+│   │   │   ├── theme.js                     # Dark/light/system theme store (localStorage, html[data-theme])
+│   │   │   └── TutorPanel.jsx               # AI tutor chat and reviewed hints
+│   │   └── main.jsx                         # ACTIVE ENTRY POINT: initialises the theme, mounts the router and private/App.jsx
+│   ├── index.html                           # HTML shell; contains the first-paint background style
+│   ├── package.json                         # Frontend dependencies and scripts
+│   └── vite.config.js                       # Vite config: React plugin, ES-module workers, dev proxy of /api to the Worker
+├── docs/                                    # Operational documentation and reliability register
+│   ├── DEPLOYMENT.md                        # Cloudflare deployment runbook
+│   └── RELIABILITY-AUDIT.md                 # Register of reliability defects and their resolutions
+├── edge/                                    # Cloudflare Worker backend
+│   ├── private-migrations/                  # D1 migrations applied by Wrangler (the active schema)
+│   │   ├── 0002_private_accounts.sql        # Accounts, sessions, OAuth requests, memberships, progress
+│   │   └── 0003_remove_workspace_vault.sql  # Replaces the earlier workspace storage format
+│   ├── accounts.mjs                         # Authentication, Google OAuth, two-step, account routes; PasswordBox Durable Object
+│   ├── private-api.mjs                      # /api/v2 dispatcher: origin check, sessions, rooms
+│   ├── private-common.mjs                   # Shared helpers: JSON, errors, origin check, cookies, quotas
+│   ├── room.mjs                             # PrivateRoom Durable Object: membership, Yjs state, tasks, deadlines, WebSockets
+│   └── worker.mjs                           # WORKER ENTRY POINT: routing, security headers, Durable Object exports
+├── scripts/                                 # Development, validation and deployment utilities
+│   ├── check-source.mjs                     # Static source validation (npm run check)
+│   ├── deploy-guard.mjs                     # Pre-deploy gate (npm run deploy)
+│   ├── import-google-client.mjs             # Local-only helper to store Google OAuth credentials without logging them
+│   ├── prepare-ai-manifest.mjs              # Regenerates the pinned model manifest from the model host
+│   ├── prepare-python.mjs                   # Copies Pyodide assets into client/public/python (run by npm run build)
+│   ├── runner-harness.mjs                   # Local server for the browser runner test page
+│   ├── seed-private-tests.mjs               # Creates four synthetic accounts in the local database
+│   ├── setup-local-secrets.mjs              # Generates local encryption keys into .dev.vars
+│   ├── source-fingerprint.mjs               # Hashes the source tree for deployment evidence
+│   ├── validate-private-ai.mjs              # End-to-end local AI journey with a persistent test profile
+│   ├── validate-runner.mjs                  # Runs the Python sandbox checks in a real browser
+│   └── verify-private-storage.mjs           # Confirms personal fields are ciphertext in the local database
+├── shared/                                  # Modules used by both the Worker and the browser
+│   ├── crypto.mjs                           # AES-GCM, SHA-256, keyed indexes, constant-time compare
+│   └── missions.mjs                         # The ten reviewed missions with tests, hints and notes
+├── tests/                                   # Automated tests
+│   ├── e2e/                                 # Playwright browser journeys
+│   │   ├── private-security.spec.mjs        # Privacy, CSRF, two-step, sessions, curriculum and progress
+│   │   └── private.spec.mjs                 # Accounts, rooms, three-member collaboration
+│   ├── ai-lifecycle.mjs                     # AI lifecycle and report tests with simulated devices
+│   ├── browser-runner.html                  # Page used by the sandbox validation
+│   ├── browser-runner.mjs                   # Sandbox checks that run all ten missions and isolation probes
+│   ├── model-download.test.mjs              # Model download, resume and cache tests
+│   ├── private-helpers.mjs                  # Shared Playwright helpers for the private journeys
+│   └── security.test.mjs                    # Cryptography unit tests
+├── .dev.vars.example                        # Template for local Worker secrets
+├── .gitignore                               # Ignored files
+├── package-lock.json                        # Locked dependency tree
+├── package.json                             # Root manifest: scripts, workspace, Wrangler and test tooling
+├── playwright.config.mjs                    # Playwright configuration
+├── README.md                                # This document
+└── wrangler.jsonc                           # Worker, assets, Durable Object and D1 configuration
 ```
 
-* **Generation** (`client/src/ai/learning.js`): prompt the local model for JSON (`title, brief, starter_lines, reference_lines, tests`) with a schema; parse; validate shape and sizes; run the reference solution against its own tests in the sandbox; up to two attempts, then a built-in verified fallback task.
-* **Evaluation:** run the frozen file against the task's tests in the sandbox. Correctness comes only from those measured results. The model supplies readability/robustness scores and line comments; the summary text is always generated from the measured outcome so the model cannot claim passing tests that did not pass.
-* **Execution** (`client/src/python/runner.js`): a hidden `iframe` with `sandbox="allow-scripts"` (opaque origin) and a CSP that blocks all network; Python runs in a blob Worker inside it; results return through a `MessageChannel`. Pyodide's files are fetched once by the parent and handed in as bytes, so the sandbox needs no network.
-* **Model lifecycle** (`client/src/ai/ai.js`): consent → capability check (WebGPU adapter, free storage) → pinned download with per-file SHA-256 → load into a Worker → ready. Stop/timeout/GPU-loss paths keep downloaded files. If loading fails, the app switches to "demo guidance" (canned replies) rather than failing.
+The tree above is generated from the repository after cleanup; build output, `node_modules/`, local
+secrets and test artifacts are excluded. A few points that are easy to get wrong:
 
-### 4.5 Database
+- **Frontend entry point:** `client/src/main.jsx` mounts `client/src/private/App.jsx`. The `private`
+  directory is the application namespace: routes, pages, dialogs, design system and client logic.
+  Editors live in `editor/`, the Python sandbox in `python/`, and code shared with the Worker in
+  `shared/`.
+- **Backend entry point:** `edge/worker.mjs`, a Cloudflare Worker. There is no Node server.
+- **Durable Objects:** `edge/worker.mjs` exports the `Gate` (quota counters) and `Room` classes
+  alongside `PrivateRoom` and `PasswordBox`. All exported classes are declared in the Durable Object
+  migrations in `wrangler.jsonc` and are kept so that migration history stays consistent.
+- **Routing:** `client/src/private/App.jsx` for browser routes; `edge/private-api.mjs` for API routes.
+- **Database migrations:** `edge/private-migrations/` (`migrations_dir` in `wrangler.jsonc`).
+- **Configuration:** `wrangler.jsonc` (Worker, assets, Durable Objects, D1), `client/vite.config.js`,
+  `playwright.config.mjs`, `client/public/_headers` (static-asset security headers).
 
-`edge/private-migrations/` is the `migrations_dir` used by Wrangler. Applying `0002` then `0003` on an empty database yields:
+## Application architecture in detail
+
+### Frontend architecture
+
+- **Entry and routing.** `main.jsx` calls `initTheme()` and renders `BrowserRouter` around `App.jsx`,
+  which loads the session (`GET /api/v2/me`) and provides it through context. Routes:
+
+  | Route | Page |
+  | --- | --- |
+  | `/login` (when signed out) | Sign-in, sign-up, two-step verification |
+  | `/rooms` (default) | Dashboard |
+  | `/room/:roomId` | Workspace in Practice Mode (invitation in the URL fragment) |
+  | `/room/:roomId/setup` | Local AI setup |
+  | `/room/:roomId/learn` | Workspace in Learning Mode |
+  | `/progress` | Missions and individual progress |
+  | `/privacy` | Privacy disclosure (public) |
+
+  An invitation fragment is stored in `sessionStorage` while the visitor signs in, then replayed.
+- **Design system.** `theme.css` defines CSS custom properties for two deliberately separate palettes
+  (`:root[data-theme=dark]` and `[data-theme=light]`), a small reset, control sizes and all component
+  styles. `theme.js` stores the preference (`light`, `dark`, `system`) in `localStorage`, applies it to
+  `<html data-theme>` before first render and follows the operating-system setting in System mode.
+  `components.jsx` holds shared controls (buttons, icon buttons with tooltips, accessible menus, theme
+  and account menus, the application bar, the modal built on `<dialog>`).
+- **Workspace.** `RoomPage.jsx` composes a top bar, an icon rail, an Explorer/Team sidebar, an editor
+  with a file tab and toolbar, a resizable console, and an inspector with Lesson/Challenge and Tutor
+  tabs. `layout.jsx` provides keyboard-accessible splitters and persists panel sizes. Shortcuts use
+  the Alt key to avoid Monaco's own bindings and are listed in the in-app dialog.
+- **Monaco integration.** `editor/CodeEditor.jsx` registers two Monaco themes that mirror the design
+  tokens and switches them with the application theme. Monaco's accessibility mode is left on automatic
+  detection (screen-reader optimisation is applied when a screen reader is detected, not forced). A
+  `MonacoBinding` connects the Yjs text to the Monaco model. `PlainEditor.jsx` offers the same Yjs-bound document in a textarea.
+- **Responsive behaviour.** Above 1000 px the panels are docked; between 760 and 1000 px the sidebar
+  becomes an overlay; at 760 px and below the workspace becomes a single scrolling column. At 700 px
+  and below the plain editor is the default (the Monaco editor can still be selected).
+
+### Backend and API architecture
+
+`edge/worker.mjs` serves static assets and routes `/api/v2/*` to `edge/private-api.mjs`.
+
+| Endpoint | Purpose |
+| --- | --- |
+| `GET /api/v2/auth/config` | Whether Google sign-in is configured, signup mode, release |
+| `POST /api/v2/auth/password/register`, `.../password/login`, `.../mfa/login` | Email/password sign-up, sign-in, two-step sign-in |
+| `GET /api/v2/auth/google/start`, `.../google/callback` | Google OpenID Connect with state, nonce and PKCE |
+| `POST /api/v2/auth/logout`, `.../logout-all` | End this session, or all sessions |
+| `GET /api/v2/me` | Current account, saved rooms and individual progress |
+| `POST /api/v2/account/profile`, `.../password`, `.../mfa`, `.../mfa/disable` | Account management |
+| `POST /api/v2/progress` | Save individual progress for the signed-in account |
+| `POST /api/v2/rooms` | Create a room |
+| `POST /api/v2/rooms/:id/join` | Join with an invitation |
+| `GET /api/v2/rooms/:id/state` | Room state for a member |
+| `GET /api/v2/rooms/:id/socket` | WebSocket upgrade for live editing |
+| `POST /api/v2/rooms/:id/invite`, `.../remove`, `.../task` | Host actions: invitations, removal, challenge lifecycle |
+
+- **Authorization.** Every route except authentication requires a valid session. Room routes also
+  require membership; host actions require the owner role, checked inside the Durable Object.
+- **Validation.** Room IDs, invitation tokens and request sizes are validated; bodies are
+  size-capped; mutating requests and WebSocket upgrades must carry a same-origin `Origin` header.
+- **Persistence.** D1 for accounts and progress, Durable Object storage for rooms (below).
+- **Errors.** Application errors return a message and status; unexpected failures return a generic
+  message without logging paths, query strings, profiles or workspace content.
+
+### Real-time collaboration
+
+1. The client opens `wss://<host>/api/v2/rooms/:id/socket`. The Worker authenticates the session and
+   membership and forwards the upgrade to the room's `PrivateRoom` Durable Object.
+2. The room sends its current state and Yjs snapshot. The client applies it to a local `Y.Doc`.
+3. Local edits become Yjs updates tagged with a sequence number and the room revision they build on.
+   The Durable Object validates and applies them, then broadcasts to other members.
+4. Presence is derived from the sockets currently attached to the object; cursor lines are broadcast
+   as lightweight messages. Closing codes distinguish expired sessions (`4001`) from removal or lost
+   access.
+5. On disconnect the client keeps a copy in IndexedDB, shows its connection and save state,
+   reconnects with exponential backoff, and resends unsaved changes.
+6. Learning tasks, submissions, reports and deadlines are also held in the Durable Object. An
+   alarm freezes the submission when the deadline passes, even if no one is connected.
+
+### Python execution architecture
+
+`python/runner.js` creates a hidden `<iframe sandbox="allow-scripts">` (no `allow-same-origin`, so it
+has an opaque origin) whose `srcdoc` carries a Content-Security-Policy of `default-src 'none'` with
+`connect-src 'none'`. Inside, a blob worker (`python/python-worker.js`) loads the packaged Pyodide
+from `client/public/python` (copied there by `scripts/prepare-python.mjs`) and runs the code.
+Output is streamed back with `postMessage`. Limits: five seconds of execution, 200 messages and
+32 KB of output, 30,000 characters of code, two minutes to load Pyodide on first use. When a limit
+is hit or the learner presses Stop, the iframe is destroyed and a fresh one is created for the next
+run. The same runner executes reference solutions during task generation and the checks during
+evaluation.
+
+### AI architecture
+
+- **Consent and device check.** `SetupPage.jsx` explains requirements and requires explicit consent
+  before any model request. `ai.js` inspects WebGPU adapter features and storage.
+- **Model selection.** The pinned model is Qwen2.5-Coder 0.5B Instruct (q4f16_1), described in
+  `model-manifest.json` (about 290 MB, 4,096-token context, about 945 MB of GPU memory). Compatible
+  alternatives (a q4f32 build and SmolLM2 360M) are tried when `shader-f16` is unavailable.
+- **Download.** `model-download.js` fetches files in 8 MiB parts into the Cache API, resumes
+  interrupted downloads, and verifies pinned SHA-256 hashes before the model is considered ready.
+- **Inference.** `ai-worker.js` hosts the WebLLM engine in a worker so the UI stays responsive.
+  Requests have a timeout, a Stop button, elapsed-time feedback, and error recovery messages. GPU
+  loss terminates the engine and keeps the cache.
+- **Use.** The tutor answers questions about the shared code; `learning.js` asks for structured JSON
+  tasks and reviews. Generated tasks must pass their own reference solution in the Python sandbox.
+  Evaluation points for correctness come from measured test results; the model contributes
+  readability and robustness estimates and labelled comments.
+- **Caching and preference.** The browser keeps the downloaded files; the Local AI choice is stored
+  once per browser profile; a previously enabled tutor is restored automatically on room entry.
+- **Limitations.** WebGPU is required; small models are slow and make mistakes; clearing site data or
+  switching browsers/devices means downloading again.
+
+### Database architecture
+
+D1 (migrations in `edge/private-migrations/`):
 
 | Table | Purpose |
 | --- | --- |
-| `accounts` | `id`, `email_index` (keyed HMAC, unique), `google_index` (keyed HMAC, unique), `profile_cipher`, `password_cipher`, `mfa_cipher`, `mfa_last_step`, `auth_version`, `created_at` |
-| `account_sessions` | Hashed session token → account, `auth_version`, expiry, last authentication time |
-| `oauth_requests` | Short-lived Google/MFA login challenges (hashed key, encrypted payload) |
-| `private_memberships` | Which account belongs to which room (max 40 per account) |
-| `private_progress` | Per account and `mission-N`: JSON progress and a version counter |
-| `retired_room_ids` | Rooms from the pre-reset format that the Worker purges lazily |
+| `accounts` | Account ID, keyed email and Google indexes, encrypted profile, encrypted password verifier, encrypted two-step secret, `auth_version`, creation time |
+| `account_sessions` | Hashed session token, account, `auth_version`, expiry, authentication time |
+| `oauth_requests` | Short-lived encrypted state, nonce and PKCE verifier for Google sign-in |
+| `private_memberships` | Which account belongs to which room |
+| `private_progress` | Individual progress (JSON) keyed by account and item |
+| `retired_room_ids` | Room identifiers queued for Durable Object storage cleanup |
 
-Migration `0003` intentionally deleted earlier progress and memberships when the former client-side vault was removed. Do not rename existing migration files: D1 tracks applied migrations by file name.
+Durable Objects (SQLite-backed): `PrivateRoom` stores room metadata (members, roles, invitation
+hash, current challenge, submission, report) and the shared file's Yjs state; `PasswordBox` performs
+Argon2id verification; `Gate` stores quota counters.
 
----
+### Security architecture
 
-## 5. Repository structure
+See [Security and privacy](#security-and-privacy).
 
-```text
-codenest/
-├── client/                              React single-page app (Vite)
-│   ├── index.html
-│   ├── package.json                     Client dependencies
-│   ├── vite.config.js                   Dev server proxies /api to the Worker (:8787); ES-module workers
-│   ├── tailwind.config.js, postcss.config.js
-│   ├── public/
-│   │   ├── _headers                     Security headers + CSP applied by Workers Static Assets
-│   │   ├── THIRD-PARTY-NOTICES.txt
-│   │   ├── licenses/                    Pyodide (MPL-2.0) and Python licences
-│   │   └── python/                      (generated, git-ignored) Pyodide runtime copied by `npm run build`
-│   └── src/
-│       ├── main.jsx                     Entry: Router + <App/>
-│       ├── App.jsx                      Session bootstrap, routes, theme, invite-link handoff
-│       ├── pages/                       Route-level screens
-│       │   ├── AuthPage.jsx             Sign in / sign up / MFA / Google
-│       │   ├── RoomsPage.jsx            Create or join a room, recent rooms
-│       │   ├── SetupPage.jsx            Optional local-AI setup and consent
-│       │   ├── RoomPage.jsx             The workspace (editor, run, tutor, Learning Mode, team)
-│       │   ├── ProgressPage.jsx         Ten missions and individual progress
-│       │   └── PrivacyPage.jsx          In-app privacy statement
-│       ├── components/
-│       │   ├── ui.jsx                   Shared primitives (Button, Modal, Alert, Avatar, layout, download helper)
-│       │   ├── AccountDialog.jsx        Profile, password, MFA, sign out all
-│       │   ├── MissionDialog.jsx        Mission picker + private individual check
-│       │   ├── LearningDialog.jsx       Task generation dialog + report dialog
-│       │   └── TutorPanel.jsx           Local tutor chat and reviewed hints
-│       ├── editor/
-│       │   ├── CodeEditor.jsx           Monaco + Yjs binding, themes
-│       │   └── PlainEditor.jsx          <textarea> bound to Yjs
-│       ├── python/
-│       │   ├── runner.js                Creates the sandbox iframe, limits, MessageChannel protocol
-│       │   └── python-worker.js         Code serialized into the sandbox Worker; loads Pyodide, runs code and checks
-│       ├── ai/
-│       │   ├── ai.js                    Model lifecycle store (useAI), generateReply, stop/restore
-│       │   ├── ai-worker.js             WebLLM engine host (Web Worker)
-│       │   ├── model-download.js        Resumable, hash-verified downloads into Cache API
-│       │   ├── model-manifest.json      Pinned model files, sizes and SHA-256 hashes
-│       │   └── learning.js              generateTask / evaluateTask
-│       ├── services/
-│       │   ├── api.js                   fetch wrapper for /api/v2
-│       │   ├── rooms.js                 createRoom/joinRoom, WebSocket + Yjs sync client
-│       │   ├── progress.js              Progress merge + save with retry on version conflict
-│       │   ├── storage.js               IndexedDB key/value helper
-│       │   └── theme-state.js           Light/dark preference hook
-│       └── styles/
-│           ├── index.css                Tailwind layers + base styles
-│           └── theme.css                Application theme (cn-* classes)
-├── edge/                                Cloudflare Worker
-│   ├── worker.mjs                       Router, Gate DO, retired guest endpoints (410) and legacy Room DO
-│   ├── private-api.mjs                  /api/v2 router: auth, account, rooms, progress
-│   ├── accounts.mjs                     Sessions, Google OAuth, password, MFA, PasswordBox DO
-│   ├── room.mjs                         PrivateRoom Durable Object (members, Yjs file, tasks, sockets)
-│   ├── private-common.mjs               JSON/redirect helpers, body limits, origin check, quotas, encryption wrappers
-│   └── private-migrations/              D1 migrations (0002, 0003)
-├── shared/                              Code used by both Worker and browser
-│   ├── crypto.mjs                       AES-GCM, HMAC index, base64url, constant-time compare
-│   └── missions.mjs                     The ten reviewed missions (content, hints, tests, solutions)
-├── scripts/                             Build, validation and operations scripts (see §10)
-├── tests/                               Unit tests, Playwright specs and the browser runner harness
-├── docs/
-│   ├── DEPLOYMENT.md                    Cloudflare deployment runbook and free-plan limits
-│   └── RELIABILITY-AUDIT.md             Record of defects found and fixed (13 Sep 2026)
-├── wrangler.jsonc                       Worker, assets, Durable Objects, D1 bindings, vars
-├── playwright.config.mjs                Playwright config (tests/e2e, Chrome + Firefox projects)
-├── README.md
-├── package.json, package-lock.json      Root scripts; workspace: client
-├── .dev.vars.example                    Documented local secrets (placeholders only)
-└── .gitignore
-```
+## Prerequisites
 
-Generated and git-ignored: `node_modules/`, `client/dist/`, `client/public/python/`, `.wrangler/`, `test-results/`, `playwright-report/`, `.dev.vars`.
-
----
-
-## 6. Application workflow
-
-1. **Register / sign in** (`AuthPage`). Choose Google or email + password; password sign-ups have no email verification. Users with MFA are asked for a code. On success the app loads `/api/v2/me` and shows the room list.
-2. **Rooms page** (`RoomsPage`). Shows greeting, room count, up to eight recent rooms. Two forms: *Create a room* and *Join with an invitation link* (the full link, from this site).
-3. **Create a room.** The browser builds a Yjs document from a starter program, generates the room UUID and an invite secret, and `POST /rooms`. It then navigates to `/room/<id>#invite=...`, and the creator is the **host**.
-4. **Join a room.** Opening an invitation link (signed out users are sent to sign in first and returned afterwards) calls `/join`. Failure cases: wrong or replaced invite (403), removed earlier (403), room already has three active members (409).
-5. **Local AI setup** (`SetupPage`, first time only). Explains requirements; downloading requires an explicit checkbox; "Continue without AI" is always available. The choice is remembered for the whole browser profile.
-6. **Workspace** (`RoomPage`). Edit `main.py`, press **Run** or Ctrl/Cmd+Enter, read output in the console panel, export the file, switch editors, resize panels, enter focus mode.
-7. **Team management.** The Team dialog lists members with online state. The host can create a new invitation (invalidates the previous one) and remove a member (their access ends and the invitation secret is rotated). Members see the list only.
-8. **Practice Mode with missions.** Choose a mission (this *replaces* `main.py`; export first). Use the prediction question, reviewed hints and **Test the fix**; the shared result is saved to your own progress. **Individual check** opens a private editor (not shared with the room) with its own tests; drafts auto-save to your account.
-9. **Tutor.** Open the Tutor tab and ask or press *Give me a hint* / *Explain this code*. It answers from the current file and the mission notes and warns if the code changed while it was thinking. Reviewed hints work without AI.
-10. **Learning Mode** (`/room/<id>/learn`, requires a loaded tutor):
-    1. Host chooses topic, difficulty and time (5/15/30/45/60 min) and presses **Generate task**.
-    2. The task's reference solution is verified in the sandbox; the host reviews it and **prepares** it in the room, which replaces the shared file with the starter code.
-    3. Host **starts** the timer (the server stamps the deadline). Everyone edits and runs.
-    4. Host **submits**, or the deadline passes: the server freezes the exact saved file as the submission.
-    5. Host **evaluates**: the frozen file is checked in the sandbox, the local model comments, and the report (score out of 10, per-check results, comments) is stored in the room for everyone.
-    6. Host returns to Practice Mode; the room is editable again and the frozen submission remains only for its report.
-11. **Progress page.** Shows how many individual checks and shared fixes you have passed and your attempt count; "Practise" starts a fresh room for that mission.
-12. **Account.** Change display name, password, enable or disable MFA, or sign out of all devices.
-
-There is no in-room text chat and no voice/video.
-
----
-
-## 7. Module reference
-
-### Worker (`edge/`)
-
-| Module | Responsibility | Talks to |
-| --- | --- | --- |
-| `worker.mjs` | Entry. Serves assets for non-`/api` paths; delegates `/api/v2/*` to `privateApi`; answers `/api/health`; returns 410 for retired guest endpoints; exports `Gate` (rate limiter DO) and the legacy `Room` DO, and re-exports `PasswordBox` and `PrivateRoom` | `private-api.mjs`, `env.ASSETS`, DOs |
-| `private-api.mjs` | Routes `/auth/*`, `/account/*`, `/me`, `/progress`, `/rooms` and `/rooms/{id}/{join,state,socket,invite,remove,task}`. Validates identifiers, applies quotas, converts invite secrets to hashes, forwards to the room DO, records memberships | `accounts.mjs`, `private-common.mjs`, `env.PRIVATE_ROOMS`, D1 |
-| `accounts.mjs` | Session lookup/issue/revocation, password registration and login, Google OAuth, TOTP MFA, account settings, progress API; `PasswordBox` DO | D1, `env.PASSWORDS`, Google endpoints |
-| `room.mjs` | `PrivateRoom` DO: membership, invite hash, owner-only actions, versioned file, challenge state machine (`draft → running → submitted`), reports, WebSocket auth/expiry/rate limit, alarms | D1 (`validSession`), `Gate` via `quota` |
-| `private-common.mjs` | Security headers, size-limited JSON body reader, origin check, quota client, encrypt/decrypt wrappers, cookie helpers | `shared/crypto.mjs`, `Gate` |
-
-### Shared (`shared/`)
-
-* `crypto.mjs`: used by both the Worker (encryption, hashing) and the browser (random tokens, base64url).
-* `missions.mjs`: the curriculum. The Worker validates mission ids from it; the client renders and checks from it.
-
-### Client (`client/src/`)
-
-| Module | Responsibility | Key interactions |
-| --- | --- | --- |
-| `App.jsx` | Loads `/me`, provides `useApp()` (`data`, `refresh`, `logout`), renders auth or routes, stores a pending invite link across sign-in | `services/api.js`, all pages |
-| `pages/RoomPage.jsx` | The workspace: joins the room, owns the sync client, runner, task/report state, layout preferences, and renders editor, console, inspector (tutor/task/team) and dialogs | `services/rooms.js`, `python/runner.js`, `ai/*`, `editor/*`, `components/*` |
-| `services/rooms.js` | `createRoom`, `joinRoom`, `connectPrivateRoom` (WebSocket with backoff, ping, Yjs doc, revision tracking, IndexedDB draft, host actions) | Worker `/api/v2/rooms/*`, `services/storage.js` |
-| `services/progress.js` | Reads/merges progress from server + IndexedDB; saves with up to 4 retries on version conflict | `/api/v2/progress`, `/me` |
-| `python/runner.js` + `python-worker.js` | Sandbox lifecycle, limits (5 s, 300 messages, 8,000 chars/message), run-with-tests protocol | Pyodide assets under `/python/` |
-| `ai/ai.js` | Singleton store and state machine for the local model (`checking → downloading/loading → ready/thinking → error/off`); candidate model selection by GPU features; timeouts (180 s load, 120 s inference); `generateReply` (hard-capped at 128 output tokens per call) | `ai-worker.js`, `model-download.js`, `model-manifest.json` |
-| `ai/learning.js` | Task generation/validation and evaluation scoring | `ai.js`, `python/runner.js` |
-| `components/TutorPanel.jsx`, `LearningDialog.jsx`, `MissionDialog.jsx`, `AccountDialog.jsx`, `ui.jsx` | Feature dialogs and shared UI | `useApp`, services |
-
-### Tooling
-
-| Script | Purpose |
+| Requirement | Detail |
 | --- | --- |
-| `scripts/prepare-python.mjs` | Copies the Pyodide runtime from `node_modules/pyodide` into `client/public/python` and writes its manifest (run by `npm run build`) |
-| `scripts/check-source.mjs` | Static check: parses every JS/JSX/MJS under `edge`, `shared`, `client/src`; resolves every import; verifies the ten missions and the Python asset sizes; writes `test-results/source-checks.json` |
-| `scripts/setup-local-secrets.mjs` | Creates `.dev.vars` with random `DATA_ENCRYPTION_KEY` and `IDENTITY_INDEX_KEY` (never printed) |
-| `scripts/seed-private-tests.mjs` | Inserts four synthetic accounts into the **local** D1 and writes fixtures to `test-results/` for the Playwright specs |
-| `scripts/prepare-ai-manifest.mjs` | Regenerates `client/src/ai/model-manifest.json` from Hugging Face metadata (needs internet) |
-| `scripts/import-google-client.mjs` | One-shot loopback form for saving Google OAuth credentials into git-ignored files. It also reads/writes `.production.secret.json`, which is not part of the repo and must already exist |
-| `scripts/source-fingerprint.mjs`, `deploy-guard.mjs` | Hash the source and refuse `npm run deploy` unless recorded evidence matches (see `docs/DEPLOYMENT.md`) |
-| `scripts/runner-harness.mjs`, `validate-runner.mjs` | Serve and drive `tests/browser-runner.*` to verify the sandbox in a real browser |
-| `scripts/validate-private-ai.mjs` | Drives a real browser through the model download and a Learning Mode run (needs `--download` the first time) |
-| `scripts/verify-private-storage.mjs` | Confirms personal fields in the local D1 are ciphertext |
+| Node.js | **22 or newer.** Wrangler 4 requires `>=22.0.0` and Vite 8 requires `^20.19 \|\| >=22.12`; the root `package.json` declares `engines.node >=22.0.0` |
+| npm | Bundled with Node 22 |
+| Git | To clone the repository |
+| Browser | Current desktop Chrome or Edge (recommended; required for local AI) |
+| WebGPU (optional AI) | Desktop Chrome/Edge with WebGPU. The preferred model needs the `shader-f16` feature |
+| AI hardware | About 290 MB download, about 945 MB GPU memory plus browser overhead, and roughly 420 MB browser storage |
+| Cloudflare tooling | Wrangler is installed as a dev dependency (`npx wrangler`). Local development needs **no** Cloudflare account or login; remote deployment does |
+| Playwright browsers | Browser tests use the system Chrome channel (`channel: 'chrome'`) |
 
----
-
-## 8. Installation and setup
-
-### Prerequisites
-
-| Requirement | Version | Why |
-| --- | --- | --- |
-| Node.js | **22.12 or newer** (Wrangler needs ≥ 22, Vite 8 needs ≥ 22.12) | Build, Wrangler, tests |
-| npm | 10+ (tested with 10.9) | Workspaces |
-| Chrome or Edge (desktop) | Recent, with WebGPU `shader-f16` | Optional local AI only. Everything else works in any modern browser |
-| Cloudflare account | Free plan | Only for deploying; local development needs none |
-| Google OAuth web client | optional | Only for "Continue with Google" |
-
-No separate database or API key is needed locally: Wrangler emulates D1 and Durable Objects on disk (`.wrangler/`).
-
-### Steps
+## Installation and local setup
 
 ```sh
-git clone <your-fork-or-repo-url> codenest
-cd codenest
+# 1. Clone and enter the repository
+git clone <repository-url> CodeNest
+cd CodeNest
 
-npm ci                                   # installs root + client workspace
-node scripts/setup-local-secrets.mjs     # creates .dev.vars (git-ignored) with random keys
-npm run dev                              # build -> apply local D1 migrations -> wrangler dev --local
+# 2. Install dependencies for the root and the client workspace
+npm ci
+
+# 3. Generate local encryption secrets into the git-ignored .dev.vars
+node scripts/setup-local-secrets.mjs
+
+# 4. Build the client (also copies Pyodide into client/public/python),
+#    apply local D1 migrations, and start the local Worker on http://localhost:8787
+npm run dev
 ```
 
-Open <http://localhost:8787>, choose *Create an account*, and register with any email/password (no verification email is sent).
+1. `npm ci` installs exactly what `package-lock.json` specifies.
+2. `setup-local-secrets.mjs` creates `.dev.vars` with `DATA_ENCRYPTION_KEY` and `IDENTITY_INDEX_KEY`
+   if they are missing, and prints no secret values. See [Environment variables](#environment-variables).
+3. `npm run dev` runs `npm run build`, then `wrangler d1 migrations apply DB --local`, then
+   `wrangler dev --local`. Local state is stored under `.wrangler/`.
+4. Open <http://localhost:8787>.
 
-`npm run dev` is shorthand for these three steps, which you can also run separately:
+**Verify it works.** The sign-in page loads; create an account with email and password; create a room;
+choose **Continue without AI**; press **Run** in the workspace and see the output in the console.
+(Google sign-in shows as not configured until you add OAuth credentials.)
 
-```sh
-npm run build        # prepare Pyodide + vite build into client/dist
-npm run db:local     # wrangler d1 migrations apply DB --local
-npm start            # wrangler dev --local on http://localhost:8787
-```
+Optional: `node scripts/seed-private-tests.mjs` creates four synthetic accounts in the local database
+for browser tests; their credentials are written to `test-results/private-fixtures.local.json`.
 
-**Google sign-in (optional).** Create a *Web application* OAuth client, add the redirect URI `http://localhost:8787/api/v2/auth/google/callback`, and put `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` in `.dev.vars`. Only the `openid email profile` scopes are used. See `.dev.vars.example`.
+## Environment variables
 
-**Local AI (optional).** In a room, follow the setup page. It downloads about 290 MB of model files to your browser the first time and needs WebGPU with `shader-f16`.
+Worker secrets are read from `.dev.vars` locally and from Cloudflare secrets in production. A template
+is provided as [`.dev.vars.example`](.dev.vars.example). There is no `.env` file for the application.
 
----
-
-## 9. Environment variables
-
-There is no `.env` file. Local secrets live in `.dev.vars` (read by `wrangler dev`); production secrets are Worker secrets (`wrangler secret put NAME`). `.dev.vars.example` documents them with placeholders only.
-
-| Variable | Required | Purpose | Used in |
+| Variable | Purpose | Required? | Example |
 | --- | --- | --- | --- |
-| `DATA_ENCRYPTION_KEY` | **Yes** | 256-bit base64url key for AES-GCM encryption of email, profile, password verifier, MFA data and OAuth challenges | `edge/private-common.mjs` |
-| `IDENTITY_INDEX_KEY` | **Yes** | Separate 256-bit base64url key for HMAC lookup indexes (email, Google id, IP, quotas). Missing key makes signup fail with "Account setup is incomplete." | `edge/private-common.mjs` |
-| `GOOGLE_CLIENT_ID` | Optional | Enables Google sign-in | `edge/accounts.mjs` |
-| `GOOGLE_CLIENT_SECRET` | Optional | Same | `edge/accounts.mjs` |
-| `RELEASE` (in `wrangler.jsonc` `vars`) | Set by config | Release label returned by `/api/health`; with the current value the retired guest endpoints answer 410 | `edge/worker.mjs`, `edge/accounts.mjs` |
-| `PILOT_ROOM_DAILY_LIMIT`, `PILOT_SESSION_DAILY_LIMIT` (`vars`) | Set by config | Used only by the retired guest endpoints | `edge/worker.mjs` |
-| `CODENEST_TEST_URL` | Optional | Base URL for Playwright (default `http://localhost:8787`) | `playwright.config.mjs` |
+| `DATA_ENCRYPTION_KEY` | AES-GCM key for encrypted account fields | Yes | `<43-character base64url string>` |
+| `IDENTITY_INDEX_KEY` | HMAC key for email and Google identity lookup indexes | Yes | `<43-character base64url string>` |
+| `GOOGLE_CLIENT_ID` | Google OAuth Web client ID | No (Google sign-in only) | `<id>.apps.googleusercontent.com` |
+| `GOOGLE_CLIENT_SECRET` | Google OAuth Web client secret | No (Google sign-in only) | `<secret>` |
+| `RELEASE` | Release identifier; set in `wrangler.jsonc` `vars`, not a secret | Preconfigured | `private-learning-2` |
+| `CODENEST_TEST_URL` | Base URL for Playwright (default `http://localhost:8787`) | No | `http://localhost:8787` |
 
-Losing the two keys makes encrypted account data unreadable; back up production keys outside the database and never change them on a populated database without a migration plan. Do not reuse local keys in production.
+If either key is missing, account routes respond with "Account setup is incomplete." Local and
+production keys must be different. For Google OAuth locally, register the redirect URI
+`http://localhost:8787/api/v2/auth/google/callback`. `scripts/import-google-client.mjs` is a
+local-only helper that accepts the client credentials through a loopback form so they are not echoed
+in a terminal.
 
----
+## Running the project
 
-## 10. Running, building and testing
+| Command | What it does |
+| --- | --- |
+| `npm ci` | Install locked dependencies |
+| `npm run dev` | Build, apply local migrations, run the Worker locally (primary workflow) |
+| `npm start` | Run the Worker locally without rebuilding |
+| `npm run build` | Copy Pyodide assets, then produce `client/dist` |
+| `npm run db:local` | Apply D1 migrations to the local database |
+| `npm run dev -w client` | Vite dev server on port 5173 with hot reload; proxies `/api` to a Worker already running on 8787 (start it with `npm start`) |
+| `npm run preview -w client` | Preview the static build only (no API) |
+| `npm run check` | Static source validation (run `npm run build` first; it reads the Pyodide assets) |
+| `npm run test:e2e` | All Playwright journeys. Add `--project=chromium` to run them in Chrome only |
+| `npm run deploy` | Run the deployment guard, then `wrangler deploy` (see [Deployment](#deployment)) |
 
-| Task | Command | Notes |
+## Testing and quality assurance
+
+Run browser tests against a local Worker (`npm run dev`). Tests use synthetic local accounts and
+never touch production.
+
+| Category | Command | Verifies |
 | --- | --- | --- |
-| Run everything locally | `npm run dev` | Serves the **built** app plus API on :8787 |
-| Rebuild only the frontend | `npm run build` | Output in `client/dist` |
-| Run the Worker only | `npm start` | Uses the existing `client/dist` |
-| Frontend with hot reload | `npm run dev -w client` | Vite on :5173, proxies `/api` to :8787. Not verified in this repo's last audit; if a POST returns "did not come from CodeNest", use `npm start` instead |
-| Static source check | `npm run check` | Parse + import resolution + curriculum + Python assets |
-| Unit tests | `npm run test:unit` | Crypto, model download (resume/integrity/cancel), AI lifecycle (16 tests) |
-| Browser e2e | `node scripts/seed-private-tests.mjs` then `npx playwright test tests/e2e/private.spec.mjs --project=chromium` (and `private-security.spec.mjs`) | Needs the local Worker running and Chrome; uses synthetic accounts. The deadline test waits a real five minutes. Repeated runs share the local 30-logins-per-IP-per-hour limit |
-| Sandbox validation | `node scripts/runner-harness.mjs` and, in another terminal, `node scripts/validate-runner.mjs --chrome` | Curriculum, network/storage isolation, limits and recovery checks for the Python sandbox in a real browser |
-| Real model validation | `node scripts/validate-private-ai.mjs --download` | Downloads the model into a dedicated browser profile |
-| Bundle the Worker without deploying | `npx wrangler deploy --dry-run --outdir dist-worker` | Confirms bindings and bundling |
-| Deploy | `npm run deploy` | Guarded; see [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md) |
+| Source validation | `npm run build && npm run check` | Parses every Worker, shared and client module and resolves its imports; checks the ten missions' reviewed content and reference tests are complete; checks the Pyodide asset manifest and sizes (so it needs the build's `client/public/python` first) |
+| Cryptography | `node --test tests/security.test.mjs` | Encryption, nonce freshness, tamper and context-substitution rejection, keyed indexes |
+| Model download | `node --test tests/model-download.test.mjs` | Resume, bad ranges, hash failure, cancellation, zero-fetch cache reuse |
+| AI lifecycle | `node --experimental-vm-modules --test tests/ai-lifecycle.mjs` | Cancellation, stalled setup, retry, stale workers, GPU loss, report accuracy, using simulated devices |
+| Collaboration (E2E) | `npx playwright test tests/e2e/private.spec.mjs --project=chromium` | Sign-up, room creation, invitations, three members editing together, presence |
+| Privacy and curriculum (E2E) | `npx playwright test tests/e2e/private-security.spec.mjs --project=chromium` | Privacy page, CSRF rejection, two-step recovery, session revocation, mission flow on a phone-sized viewport, progress |
+| Python sandbox | `node scripts/runner-harness.mjs`, then `node scripts/validate-runner.mjs --chrome` | All ten missions, network/WebSocket/storage isolation, time and output limits, recovery |
+| Local AI journey | `node scripts/validate-private-ai.mjs` | Consented download, task generation, validation, frozen evaluation, cache reuse (needs WebGPU and the model download) |
+| Storage inspection | `node scripts/verify-private-storage.mjs` | Personal fields in the local D1 database are ciphertext |
 
-### Troubleshooting
+The Playwright configuration uses a system Chrome installation. Sign-in is rate limited to 30
+attempts per IP per hour, so repeated runs against one local emulator may need to wait for the
+window to reset.
 
-| Symptom | Cause / fix |
+### Reliability record
+
+Resolved reliability and security defects, with the checks that cover them, are listed in
+[docs/RELIABILITY-AUDIT.md](docs/RELIABILITY-AUDIT.md).
+
+## Deployment
+
+CodeNest deploys to Cloudflare Workers with Static Assets, D1 and SQLite-backed Durable Objects. The
+full runbook (prerequisites, secrets, migrations, the deployment guard and its required evidence,
+verification and rollback) is in [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md). In outline:
+
+```sh
+npm run build && npm run check          # validate
+npx wrangler d1 migrations apply DB --remote
+npx wrangler secret put DATA_ENCRYPTION_KEY   # and IDENTITY_INDEX_KEY, optional Google secrets
+npm run deploy                          # guard, then wrangler deploy
+```
+
+Before deploying your own instance, set `account_id` and the D1 `database_id` in `wrangler.jsonc` to
+your own Cloudflare values.
+
+## Security and privacy
+
+| Area | How it works |
 | --- | --- |
-| "Account setup is incomplete" or encryption errors on signup | `.dev.vars` missing: run `node scripts/setup-local-secrets.mjs` |
-| `no such table` errors | Run `npm run db:local` |
-| Blank page / 404 for assets | Run `npm run build` first; the Worker serves `client/dist` |
-| "Continue with Google" is disabled | `GOOGLE_CLIENT_ID/SECRET` not set (expected) |
-| Too many requests | Local rate limits (e.g. 30 auth attempts per IP per hour). Stop Wrangler and delete `.wrangler/` to reset local state |
-| Python never loads | `client/public/python/` missing: run `npm run build`. Some download-manager extensions intercept archive files |
-| Local AI unavailable | Needs desktop Chrome/Edge with WebGPU; error text in the setup page explains GPU, storage or network causes |
-| Port 8787 in use | `npx wrangler dev --local --port <n>` (then set `CODENEST_TEST_URL` for Playwright) |
+| Authentication | Argon2id (2 iterations, 19 MiB, one lane) in a Durable Object; Google OpenID Connect with `state`, `nonce` and PKCE; optional TOTP with single-use recovery codes. Session tokens are random, stored only as hashes, and sent in an `HttpOnly`, `SameSite=Lax` cookie (`Secure` over HTTPS) valid for seven days |
+| Session control | Sessions carry an `auth_version`; sign-out, sign-out-everywhere and credential changes invalidate sessions; rooms close sockets of revoked sessions |
+| Request integrity | Mutating requests and WebSocket upgrades require a same-origin `Origin`; request bodies are size-limited and validated |
+| Authorization | Room routes require membership; host-only actions are enforced in the room Durable Object; removed members cannot rejoin |
+| Rate limiting | Per-IP, per-email and global quotas via the `Gate` Durable Object |
+| Data protection | Email, profile, password verifier and two-step secret are AES-GCM encrypted before D1; unique indexes use HMAC keys. Secrets live outside Git and D1 |
+| Python sandbox | Opaque-origin iframe, no network, no application storage, bounded time and output, destroyed after each run |
+| AI | Consent before download; pinned, hash-verified model files; inference stays in the browser; no model API |
+| Transport headers | HSTS, `nosniff`, `Referrer-Policy: no-referrer`, frame denial, `Permissions-Policy` and a CSP on pages; API responses repeat the transport headers |
+| Testing | Cryptography unit tests, a CSRF/privacy/session E2E test, sandbox isolation probes |
 
----
+### Data protection boundaries
 
-## 11. System requirements and limitations
+- Room content (code, challenges, submissions and reports) is protected in transit by HTTPS and is
+  stored in the room's Durable Object; it is not end-to-end encrypted.
+- Individual progress is stored in D1 and returned only to the account that owns it.
+- Operational metadata such as member IDs, roles, timestamps and deadlines is stored unencrypted.
+- Removing a member ends their future access; it cannot recall copies they already saved or exported.
+- The page Content-Security-Policy is one layer of protection alongside input validation,
+  same-origin checks and the sandboxed runner.
+- The Python sandbox relies on browser isolation features and is intended as defence in depth.
+- AI scores and comments are practice feedback from a small on-device model, not formal grades.
+- Operators must keep a secure backup of the encryption keys; encrypted fields cannot be recovered
+  without them.
 
-**External services:** Cloudflare (Workers, D1, Durable Objects), Google (optional sign-in), Hugging Face and `raw.githubusercontent.com` (model files, only after consent).
+## Limitations and scope
 
-**Hard limits (from the source)**
+- **Rooms:** three members per room and one shared Python file (`main.py`).
+- **Local AI:** requires desktop Chrome or Edge with WebGPU. The model must be downloaded once per
+  browser profile and runs more slowly than hosted models. All other features work without it.
+- **Accounts:** account deletion and administrative room restoration are not currently offered.
+- **Capacity:** per-account and per-deployment limits keep an instance within platform quotas; see
+  [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md#built-in-application-limits).
+- **Python:** code runs in an isolated browser sandbox with no network access and no package
+  installation; each run starts from a clean environment.
 
-| Area | Limit |
+## Troubleshooting
+
+| Symptom | Cause and fix |
 | --- | --- |
-| Room | 3 active members, 12 historical members, 1 file (`main.py`, 12,000 characters), 50-character name; 40 saved rooms per account |
-| Python | 5 s per run, 30,000 characters, 32 KB / 200 messages of output, no network/stdin/installs |
-| Learning Mode | 5-60 minute tasks; local review reads at most 6,000 characters |
-| AI | Needs WebGPU; model download ≈ 290 MB (0.5B model), ≈ 945 MB GPU memory plus overhead |
-| Quotas | Global and per-IP/per-account caps defined in `edge/*.mjs` and summarised in `docs/DEPLOYMENT.md`; exhausting Cloudflare's free quotas returns errors |
+| `npm ci` or Wrangler errors about Node | Use Node 22 or newer (`node --version`) |
+| `npm run dev` warns "Unable to fetch the Request.cf object" | Harmless offline warning from Wrangler; local development continues |
+| Port 8787 already in use | Stop the other Wrangler process, or pass another `--port` to `npx wrangler dev --local` (and set `CODENEST_TEST_URL` for tests) |
+| Wrangler asks you to log in | Not needed for `--local` development; only remote D1 and deployment require `wrangler login` |
+| "Account setup is incomplete." | `.dev.vars` is missing `DATA_ENCRYPTION_KEY` or `IDENTITY_INDEX_KEY`; run `node scripts/setup-local-secrets.mjs` and restart |
+| Database errors after pulling changes | Run `npm run db:local`; to start clean, stop Wrangler and delete `.wrangler/state` (this removes all local data) |
+| "Google sign-in is not configured" | Add `GOOGLE_CLIENT_ID`/`GOOGLE_CLIENT_SECRET` to `.dev.vars` with the localhost redirect URI; email/password works without them |
+| Too many sign-in attempts during tests | The local limit is 30 per IP per hour; wait or reset the stopped local state |
+| Run fails with an `importScripts` / "Unexpected token '<'" error | Pyodide assets are missing from the build; run `npm run build` (it runs `scripts/prepare-python.mjs`) |
+| "Python took too long to load" | First run downloads about 14 MB of Pyodide; retry once loaded. After 5 s a run is stopped (check for an infinite loop) |
+| Local AI setup says the device is unsupported | WebGPU or `shader-f16` is unavailable; use desktop Chrome/Edge, or continue without AI (reviewed missions and hints still work) |
+| Model download interrupted | Reopen setup; saved 8 MiB parts are reused and hashes are re-verified. Clearing site data requires a full download |
+| "This browser could not save an offline copy" | Browser storage is blocked or full; export `main.py` from the editor menu and free storage |
+| Connection shows "Connecting…" repeatedly | The client retries with backoff; check that the Worker is running and the network allows WebSockets. "Access ended" means your session or membership was revoked; sign in again or ask the host |
+| Build failure after editing styles or components | Run `npm run build` and read the first error; `npm run check` reports syntax and import problems |
 
-**Known limitations**
+## Contributing
 
-* **Privacy:** room content (names, code, tasks, reports) is stored readable by the service; HTTPS protects it in transit only. Progress is readable data in D1; email, profile and password verifiers are encrypted. Removing a member cannot erase what they already saw.
-* **AI quality:** the 0.5B model is small and can be slow or wrong. Reports are practice feedback, not certified grades, and a browser-side grade can be tampered with. Passing a generated task's own reference check does not prove the task is correct.
-* **Generation budget (unverified):** `generateReply` clamps `max_tokens` to 128, while task generation asks for 1,400. A full JSON task may not fit in 128 tokens, which would push generation to the built-in fallback task. This was noticed during the audit but not tested on a real GPU.
-* **Display names (defect):** `edge/private-api.mjs` passes `user.name` to the room, but the `accounts` row has no such column (the name is inside the encrypted profile), so every member is stored as "Learner". Reproduced on the local Worker. Fix: decrypt the profile (as `publicAccount` does) and pass that name.
-* **Verification coverage:** the earlier project record documents Chrome on Windows only. Firefox was not verified.
-* No self-service account deletion, no email verification for password sign-ups, no server-side room restore, and a "Test the fix" or individual check result is computed in the browser.
-* Dead code kept on purpose: the retired guest handler and the `Room`/`ROOMS` Durable Object in `edge/worker.mjs` (see [Project history](#15-project-history)).
+1. Fork and clone the repository; follow [Installation and local setup](#installation-and-local-setup).
+2. Create a branch per change (`fix/...`, `feature/...`, `docs/...`).
+3. Keep to the existing structure: UI and client logic in `client/src/private`, editor code in
+   `client/src/editor`, the sandbox in `client/src/python`, backend in `edge`, code shared by both in
+   `shared`. Match the surrounding style (the code base is plain ES modules without a formatter
+   configuration).
+4. Run `npm run check`, the unit tests and the relevant browser tests before opening a pull request,
+   and describe what you ran.
+5. Treat authentication, encryption, room permissions, migrations and sandbox code as protected: keep
+   changes minimal, add tests, never log secrets or workspace content, and never weaken a rate limit
+   or origin check to make a test pass.
+6. Update this README (and `docs/` where relevant) when behaviour, commands or limits change.
 
----
+## License
 
-## 12. Future improvements
+All rights reserved. No license for reuse or redistribution has been granted; please contact the
+maintainer for permission. Third-party components are covered by their own licenses; see
+[`client/public/THIRD-PARTY-NOTICES.txt`](client/public/THIRD-PARTY-NOTICES.txt) and
+[`client/public/licenses/`](client/public/licenses).
 
-These are suggestions, **not implemented**:
+## Acknowledgments and references
 
-* Pass the real display name into rooms (see the defect above) and add a regression test for it.
-* Confirm and, if needed, raise the 128-token generation cap; add a Playwright check that Learning Mode produces a non-fallback task on a real device.
-* Remove the guest `Room` Durable Object and `ROOMS` binding with an explicit `deleted_classes` migration after backing up its data.
-* Add a CI workflow running `npm run check`, `npm run test:unit`, a build and a Wrangler dry run.
-* Add a check that every file under `client/src` is reachable from `main.jsx`, to stop dead code accumulating again.
-* Account deletion, email verification, room export/restore, and Firefox/Safari verification.
-* Replace the Tailwind base layer with an explicit reset (Tailwind is currently used only for its base styles) and drop three dev dependencies.
-
----
-
-## 13. Contributing
-
-1. Fork and create a branch from `main`: `feature/<short-name>`, `fix/<short-name>` or `docs/<short-name>`.
-2. Keep changes focused. Do not commit secrets, `.dev.vars`, `test-results/`, or generated folders.
-3. Before opening a pull request run `npm run check`, `npm run test:unit` and `npm run build`; run the relevant Playwright specs if you touched rooms, auth or the runner.
-4. Write commits in the imperative with a short subject (`Fix invite rotation after member removal`); use [Conventional Commits](https://www.conventionalcommits.org/) prefixes if you like.
-5. In the pull request describe the behaviour change, how you tested it, and any privacy or security impact. Changes to authentication, encryption, room permissions or the Python sandbox need extra review.
-6. If you change a D1 schema, add a **new** numbered file in `edge/private-migrations/`; never edit or rename an applied migration.
-
----
-
-## 14. License
-
-**No license file exists in this repository**, so by default all rights are reserved by the authors. Choose a license (for example MIT or Apache-2.0) and add a `LICENSE` file before accepting outside contributions. Bundled third-party components keep their own licenses (Pyodide under MPL-2.0 and Python; see `client/public/licenses/` and `client/public/THIRD-PARTY-NOTICES.txt`).
-
----
-
-## 15. Project history
-
-CodeNest began as a final-year project and went through three implementations in the same repository:
-
-1. **Express + MongoDB + Socket.IO + Gemini.** Guest rooms with a cloud-AI tutor, a RAG-style chatbot, voice/video and a results dashboard.
-2. **Guest pilot on Cloudflare.** Guest sessions, Yjs relay, multiple files, in-browser tutor.
-3. **Private learning release (current).** Accounts, three-person rooms, reviewed curriculum, on-device AI.
-
-Generations 1 and 2 are no longer built or deployed and were removed from the working tree during the repository cleanup. If you need them, restore them from your Git history; consider tagging the last commit that contains them (for example `legacy-express-gemini`) before merging this cleanup.
+- [React](https://react.dev/), [React Router](https://reactrouter.com/), [Vite](https://vite.dev/), [Lucide](https://lucide.dev/)
+- [Monaco Editor](https://microsoft.github.io/monaco-editor/), [`@monaco-editor/react`](https://github.com/suren-atoyan/monaco-react)
+- [Yjs](https://docs.yjs.dev/) and [`y-monaco`](https://github.com/yjs/y-monaco)
+- [Cloudflare Workers](https://developers.cloudflare.com/workers/), [Durable Objects](https://developers.cloudflare.com/durable-objects/), [D1](https://developers.cloudflare.com/d1/), [Wrangler](https://developers.cloudflare.com/workers/wrangler/)
+- [Pyodide](https://pyodide.org/)
+- [WebLLM](https://webllm.mlc.ai/) and [Qwen2.5-Coder](https://qwenlm.github.io/blog/qwen2.5-coder-family/)
+- [Playwright](https://playwright.dev/)
+- [`@noble/hashes`](https://github.com/paulmillr/noble-hashes) and [`jose`](https://github.com/panva/jose)
+- [Google OpenID Connect](https://developers.google.com/identity/openid-connect/openid-connect)

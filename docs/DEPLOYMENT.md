@@ -1,79 +1,169 @@
-# Deploying CodeNest to Cloudflare
+# CodeNest deployment runbook
 
-CodeNest is one Cloudflare Worker (`edge/worker.mjs`) that serves the built SPA (`client/dist`) and the API, with D1 and Durable Objects as storage. The project targets the **Free plan with $0 additional spending**: never enable a paid plan, billing trial, paid API, purchased domain or automatic upgrade. Exhausting a free quota returns errors; it does not authorise an upgrade.
+Operational guide for deploying CodeNest to Cloudflare Workers. For what the system is and how it
+works, read the [README](../README.md); for local development, see its
+[installation section](../README.md#installation-and-local-setup).
 
-For architecture and local development see the root [README](../README.md).
+> **Note.** Set `account_id` and the D1 `database_id` in `wrangler.jsonc` to your own Cloudflare
+> values before deploying (see [Prerequisites](#prerequisites)). Never put tokens or keys in
+> documentation.
 
-## 1. Cloudflare resources
+## Architecture being deployed
 
-`wrangler.jsonc` binds:
-
-| Binding | Type | Purpose |
+| Piece | Cloudflare product | Binding / name |
 | --- | --- | --- |
-| `ASSETS` | Workers Static Assets (`client/dist`, SPA fallback, Worker runs first for `/api/*`) | React app |
-| `DB` | D1 database `codenest-private`, migrations in `edge/private-migrations` | Accounts, sessions, memberships, progress |
-| `PRIVATE_ROOMS` | Durable Object `PrivateRoom` | Live rooms |
-| `PASSWORDS` | Durable Object `PasswordBox` | Argon2id outside the 10 ms Worker CPU budget |
-| `GATE` | Durable Object `Gate` | Rate-limit counters |
-| `ROOMS` | Durable Object `Room` | Retired guest rooms. Kept only because removing a class needs a `deleted_classes` migration that destroys its data |
+| Worker entry point | Workers | `edge/worker.mjs` |
+| React/Vite build | Workers Static Assets | `ASSETS`, directory `client/dist`, SPA fallback, `/api/*` runs the Worker first |
+| Accounts, sessions, memberships, progress | D1 (SQLite) | `DB`, migrations in `edge/private-migrations` |
+| Live rooms (Yjs state, members, tasks, reports) | Durable Object `PrivateRoom` | `PRIVATE_ROOMS` |
+| Argon2id password verification | Durable Object `PasswordBox` | `PASSWORDS` |
+| Rate-limit and quota counters | Durable Object `Gate` | `GATE` |
+| Retired guest rooms | Durable Object `Room` | `ROOMS` (kept only so the declared Durable Object migration history stays valid) |
 
-The `account_id` and D1 `database_id` in `wrangler.jsonc` belong to the original deployment. **If you deploy your own copy, create your own D1 database (`wrangler d1 create codenest-private`) and replace both values.** `scripts/deploy-guard.mjs` refuses to deploy if `account_id` differs from the account recorded in the deployment evidence.
+`Gate` and `Room` are defined in `edge/worker.mjs`. Do not delete a Durable Object class without
+adding a `deleted_classes` entry to a new migration in `wrangler.jsonc`, otherwise deployment fails or
+data is orphaned.
 
-## 2. Secrets
+## Prerequisites
 
-Required Worker secrets: `DATA_ENCRYPTION_KEY`, `IDENTITY_INDEX_KEY`. Optional: `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`.
+- Node.js 22 or newer (required by Wrangler 4) and the repository dependencies (`npm ci`).
+- A Cloudflare account on the plan you intend to use, and `npx wrangler login` completed.
+- A D1 database. Create one and put its ID in `wrangler.jsonc`:
+
+  ```sh
+  npx wrangler d1 create codenest-private
+  ```
+
+- Your account ID in `wrangler.jsonc` (`account_id`). `scripts/deploy-guard.mjs` refuses to deploy
+  if it does not match the account recorded in the deployment evidence.
+- Optional, for Google sign-in: a Google Cloud OAuth *Web application* client with the redirect URI
+  `https://<your-worker-host>/api/v2/auth/google/callback`. CodeNest requests only the `openid`,
+  `email` and `profile` scopes. Email/password sign-up works without Google.
+
+## Secrets
+
+Production secrets live in Cloudflare, never in Git, D1 or `wrangler.jsonc`.
 
 ```sh
-node -e "console.log(require('crypto').randomBytes(32).toString('base64url'))"   # run twice, one value per key
 npx wrangler secret put DATA_ENCRYPTION_KEY
 npx wrangler secret put IDENTITY_INDEX_KEY
+npx wrangler secret put GOOGLE_CLIENT_ID        # optional
+npx wrangler secret put GOOGLE_CLIENT_SECRET    # optional
 ```
 
-* Use independent random production keys; never reuse the values in `.dev.vars`.
-* Keep a secure backup outside the database. Lost keys make encrypted account fields unrecoverable; do not change them on a populated database without a migration plan.
-* Never print secrets or commit them.
+- Generate each key independently as 256 random bits, base64url-encoded (43 characters). Do not
+  reuse the keys in your local `.dev.vars`.
+- Keep a secure backup outside the database. **If `DATA_ENCRYPTION_KEY` or `IDENTITY_INDEX_KEY` is
+  lost, encrypted account fields and the email/Google lookup indexes cannot be recovered.** Do not
+  rotate either key on a populated database without a migration plan.
 
-### Google sign-in (optional)
+## Release procedure
 
-Create a *Web application* OAuth client with these redirect URIs (replace the host with your Worker URL):
+1. **Build and validate**
 
-* `https://<your-worker>.workers.dev/api/v2/auth/google/callback`
-* `http://localhost:8787/api/v2/auth/google/callback`
+   ```sh
+   npm ci
+   npm run build          # prepares Pyodide assets, then builds client/dist
+   npm run check          # static source checks
+   ```
 
-Request only the `openid`, `email` and `profile` scopes, and publish a privacy page URL (`/privacy` is built in). New Google accounts must be Gmail or Google Workspace addresses.
+   Run the automated tests described in the README's [testing section](../README.md#testing-and-quality-assurance)
+   against a local Worker (`npm run dev`).
 
-## 3. Release gate
+2. **Back up D1 before any schema change.** Export the database privately and note its Time Travel
+   bookmark. D1 export does not include Durable Object rooms or Worker secrets. Rehearse restores
+   in separate local storage, never over real learner data.
 
-1. Build and verify: `npm ci`, `npm run build`, `npm run check`, `npm run test:unit`, `npx wrangler deploy --dry-run --outdir dist-worker`.
-2. Run the browser suites against a local Worker (`tests/e2e/private.spec.mjs`, `tests/e2e/private-security.spec.mjs`, the runner harness) and a real-device AI run (`scripts/validate-private-ai.mjs`).
-3. Verify Google onboarding and password signup/login.
-4. Back up D1 (`wrangler d1 export`) and note its Time Travel bookmark **before** applying any migration to an existing database. Migration `0003` deletes earlier progress and room memberships by design.
-5. Record the outcome of every check in the git-ignored `deployment-evidence.local.json`, including the `sourceHash` from `scripts/source-fingerprint.mjs`. The named checks required by `scripts/deploy-guard.mjs` are mandatory; never mark an unrun check as passed.
-6. Set secrets, apply migrations (`npx wrangler d1 migrations apply DB --remote`), then `npm run deploy`.
-7. After deploying, check `/api/health`, the privacy page, HTTPS headers, sign-up, three real sessions editing one room, reconnect, permissions, Python and the unsupported-AI path.
+3. **Apply migrations**
 
-Any change to the source after testing changes the fingerprint and requires refreshed evidence.
+   ```sh
+   npx wrangler d1 migrations apply DB --remote
+   ```
 
-## 4. Local AI model assets
+   Migration `0003_remove_workspace_vault.sql` is destructive by design: it deletes saved progress
+   and room memberships created under the former client-side-encrypted workspace format, drops the
+   vault columns, and queues the old room IDs for lazy cleanup. Accounts are preserved. Only apply
+   it deliberately.
 
-The pinned manifest is `client/src/ai/model-manifest.json` (Qwen2.5-Coder-0.5B-Instruct q4f16 from Hugging Face plus the MLC WebGPU library from GitHub, 289,982,567 bytes in total, ≈ 945 MB GPU memory, ≈ 420 MB browser storage). Files are downloaded by the visitor's browser only after consent, in resumable 8 MiB ranges, and verified by SHA-256. `client/public/_headers` allows those hosts in the CSP (`connect-src`). Regenerate the manifest with `node scripts/prepare-ai-manifest.mjs` if you change the model; this also needs the matching `MODEL_IDS` handling in `client/src/ai/ai.js`.
+4. **Record deployment evidence.** `npm run deploy` runs `scripts/deploy-guard.mjs`, which requires a
+   git-ignored `deployment-evidence.local.json` containing:
 
-## 5. Free-plan allocations (checked 13 Sep 2026)
+   - `sourceHash`: must equal the current value of `sourceFingerprint()` from
+     `scripts/source-fingerprint.mjs`. Any change to source, tests, scripts or configuration
+     invalidates earlier evidence, so test results must be refreshed after the last edit.
+   - `cloudflarePlan: "Free"`, `additionalServiceSpending: 0` and `accountId` matching `wrangler.jsonc`.
+     The guard enforces deployment to a verified Free-plan account with no paid upgrade; adapt it
+     deliberately if your policy differs.
+   - `tests`: each of `productionBuild`, `threeLearners`, `concurrentEdits`, `offlineReconnect`,
+     `permissions`, `pythonIsolation`, `curriculum`, `unsupportedAI`, `browserCompatibility`,
+     `googleOnboarding`, `passwordSignup`, `workspaceReset`, `privateProgress`, `mfaRecovery`,
+     `sessionRevocation`, `localAI`, `generatedTasks` and `frozenEvaluation` set to `"passed"`.
+     Record a check as passed only after running it.
+
+5. **Deploy**
+
+   ```sh
+   npm run deploy
+   ```
+
+6. **Verify the live site.** Account creation and sign-in, room creation and invitation, three
+   simultaneous learners, reconnect after a dropped connection, host-only controls, Python
+   execution, the unsupported-AI path, `/privacy`, and the HTTPS security headers
+   (HSTS, CSP, `X-Frame-Options`, `nosniff`, `Referrer-Policy`) on both pages and `/api/*`
+   responses. Record the returned Worker version.
+
+## Configuration variables
+
+`wrangler.jsonc` `vars` (not secret):
+
+| Variable | Purpose |
+| --- | --- |
+| `RELEASE` | Release identifier returned by `/api/v2/auth/config`. While it equals `private-learning-2`, the retired guest HTTP API returns `410`. Do not change it without reading `edge/worker.mjs`. |
+| `PILOT_ROOM_DAILY_LIMIT`, `PILOT_SESSION_DAILY_LIMIT` | Read only by the retired guest code path. Unused by the current release. |
+
+## Built-in application limits
+
+These are enforced in code (`edge/accounts.mjs`, `edge/private-api.mjs`, `edge/room.mjs`,
+client modules). They exist to keep a free-tier deployment inside its quotas.
+
+| Limit | Value |
+| --- | --- |
+| Accounts | 1,000 total; 100 created per day |
+| Authentication attempts | 1,000/day overall; 30 per IP per hour; per-email throttling |
+| Rooms | 5,000 total; 200/day overall; 50 created per account per day; 40 saved rooms per account |
+| Members per room | 3 active |
+| Progress saves | 5,000/day overall; 300 per account per hour |
+| Shared file | One file (`main.py`), 12,000 characters |
+| Python run | 30,000 characters; 5 s execution; 32 KB / 200 output messages |
+| Local AI review | 6,000 characters of code |
+
+## Cloudflare Free-plan allocations
+
+Recorded from Cloudflare's documentation on **13 September 2026**. They change; re-check the linked
+pages before relying on them.
 
 | Service | Free allocation |
 | --- | --- |
-| Workers | 100,000 dynamic requests/day; 10 ms CPU per invocation; 128 MB memory |
-| Static assets | Unlimited requests; 20,000 files/version; 25 MiB/file |
-| SQLite Durable Objects | 100,000 metered requests/day; 13,000 GB-s/day; 5 M rows read/day; 100,000 rows written/day; 5 GB storage |
-| D1 | 5 M rows read/day; 100,000 rows written/day; 5 GB account, 500 MB per database; Time Travel 7 days |
+| Workers | 100,000 dynamic requests/day; 10 ms CPU/invocation; 128 MB memory |
+| Static assets | Unlimited asset requests; 20,000 files/version; 25 MiB/file |
+| SQLite Durable Objects | 100,000 requests/day; 13,000 GB-s/day; 5 million rows read/day; 100,000 rows written/day |
+| D1 | 5 million rows read/day; 100,000 rows written/day; 5 GB account storage; 500 MB/database |
 
-Quotas are shared with other projects in the account. Incoming WebSocket messages are metered at 20:1. Re-check Cloudflare's current limits before relying on these figures.
+Sources: [Workers limits](https://developers.cloudflare.com/workers/platform/limits/),
+[static assets](https://developers.cloudflare.com/workers/static-assets/billing-and-limitations/),
+[Durable Objects pricing](https://developers.cloudflare.com/durable-objects/platform/pricing/),
+[Durable Objects limits](https://developers.cloudflare.com/durable-objects/platform/limits/),
+[D1 pricing](https://developers.cloudflare.com/d1/platform/pricing/),
+[D1 limits](https://developers.cloudflare.com/d1/platform/limits/).
 
-Application caps in code: 1,000 accounts total and 100 new per day; 1,000 auth attempts/day, 30 per IP per hour and 10 per email per 15 minutes; 5,000 rooms total, 200 per day and 50 per account per day; 40 saved rooms per account; 15,000 shared saves per day; 5,000 progress saves per day and 300 per account per hour. Each room: 3 active and at most 12 historical members, one `main.py` (12,000 characters), a room-record ceiling of 1.8 million JSON characters.
+Quotas are shared with other projects on the account. Incoming WebSocket messages are metered at
+20:1; outgoing messages are free. Exhausting a free quota produces errors; it does not and must not
+trigger a paid upgrade.
 
-## 6. Recovery and rollback
+## Rollback and recovery
 
-* D1 export does not include Durable Object room data or Worker secrets.
-* Rehearse restores into separate local storage; never overwrite real learner data as a test.
-* A code rollback must use the matching recorded code, bindings and secrets; it is not a database rollback.
-* There is no self-service account deletion or server-side room restore yet.
+- A rollback redeploys earlier code; it does **not** roll back D1 or Durable Object data. Roll back
+  only to code whose migrations, bindings and secrets match the current database.
+- Schema changes are forward-only. Plan and rehearse a restore from a D1 export before changing a
+  populated schema.
+- There is no self-service account deletion and no administrative room-restore interface.
