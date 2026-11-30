@@ -26,7 +26,7 @@ data is orphaned.
 
 ## Prerequisites
 
-- Node.js 22 or newer (required by Wrangler 4) and the repository dependencies (`npm ci`).
+- Node.js 22.12 or newer (required by Wrangler 4 and Vite) and the repository dependencies (`npm ci`).
 - A Cloudflare account on the plan you intend to use, and `npx wrangler login` completed.
 - A D1 database. Create one and put its ID in `wrangler.jsonc`:
 
@@ -67,8 +67,8 @@ npx wrangler secret put GOOGLE_CLIENT_SECRET    # optional
    npm run check          # static source checks
    ```
 
-   Run the automated tests described in the README's [testing section](../README.md#testing-and-quality-assurance)
-   against a local Worker (`npm run dev`).
+   Also run `npm run lint`, `npm run format:check` and the automated tests described in the README's
+   [testing section](../README.md#10-running-the-application) against a local Worker (`npm run dev`).
 
 2. **Back up D1 before any schema change.** Export the database privately and note its Time Travel
    bookmark. D1 export does not include Durable Object rooms or Worker secrets. Rehearse restores
@@ -98,7 +98,8 @@ npx wrangler secret put GOOGLE_CLIENT_SECRET    # optional
      `permissions`, `pythonIsolation`, `curriculum`, `unsupportedAI`, `browserCompatibility`,
      `googleOnboarding`, `passwordSignup`, `workspaceReset`, `privateProgress`, `mfaRecovery`,
      `sessionRevocation`, `localAI`, `generatedTasks` and `frozenEvaluation` set to `"passed"`.
-     Record a check as passed only after running it.
+     Record a check as passed only after running it. `offlineReconnect` has no automated test in the
+     current suite; verify it by hand (drop the network in a room, keep typing, reconnect) before recording it.
 
 5. **Deploy**
 
@@ -118,8 +119,7 @@ npx wrangler secret put GOOGLE_CLIENT_SECRET    # optional
 
 | Variable | Purpose |
 | --- | --- |
-| `RELEASE` | Release identifier returned by `/api/v2/auth/config`. While it equals `private-learning-2`, the retired guest HTTP API returns `410`. Do not change it without reading `edge/worker.mjs`. |
-| `PILOT_ROOM_DAILY_LIMIT`, `PILOT_SESSION_DAILY_LIMIT` | Read only by the retired guest code path. Unused by the current release. |
+| `RELEASE` | Release identifier returned by `/api/health` and `/api/v2/auth/config`. It is informational; every `/api/*` path outside `/api/v2/` and `/api/health` answers `410` regardless of its value. |
 
 ## Built-in application limits
 
@@ -128,7 +128,7 @@ client modules). They exist to keep a free-tier deployment inside its quotas.
 
 | Limit | Value |
 | --- | --- |
-| Accounts | 1,000 total; 100 created per day |
+| Accounts | 1,000 total; 100 created per day; passwords are 8 to 128 characters |
 | Authentication attempts | 1,000/day overall; 30 per IP per hour; per-email throttling |
 | Rooms | 5,000 total; 200/day overall; 50 created per account per day; 40 saved rooms per account |
 | Members per room | 3 active |

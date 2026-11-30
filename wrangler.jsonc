@@ -58,8 +58,6 @@
     }
   ],
   "vars": {
-    "PILOT_ROOM_DAILY_LIMIT": "50",
-    "PILOT_SESSION_DAILY_LIMIT": "300",
     "RELEASE": "private-learning-2"
   },
   "observability": {

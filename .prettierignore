@@ -1,0 +1,12 @@
+node_modules/
+client/dist/
+client/public/python/
+client/src/ai/model-manifest.json
+package-lock.json
+.wrangler/
+test-results/
+playwright-report/
+*.md
+wrangler.jsonc
+client/src/styles/
+client/index.html
